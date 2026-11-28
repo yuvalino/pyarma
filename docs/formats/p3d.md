@@ -30,10 +30,24 @@ so that `cross(p1 - p0, p2 - p0)` points along the outward normal, UVs with v do
 | After ModelInfo + animations: `ulong start[nLods]; ulong end[nLods]` file offsets | wiki `P3D_File_Format_-_ODOLV4x` |
 | LODs are *not* stored in table order; ranges tile the rest of the file exactly and the last ends at EOF | observed in `P:\ca\plants_pmc\bush\b_hip2s_pmc.p3d`, `P:\DZ\structures\residential\houses\House_1W01.p3d`, `P:\ca\structures\castle\a_castle_bastion.p3d` |
 
-pyarma does **not** decode the variable-length middle of ModelInfo (skeleton, DayZ extras) or the
-animation classes.  It finds the offset table structurally: the unique position after the fixed
-prefix where 2n integers describe n contiguous ranges ending at EOF.  This found the table in
-100 % of 4,391 sampled files.
+The rest of the header (inverse inertia, flags, thermal values, skeleton, masses, special-LOD
+indices, class/damage strings, animation classes) is walked field by field following
+**internal spec: odol** (which extends the wiki's `P3D_Model_Info` with the DayZ v53/v54/v56
+extras).  The walk must land exactly on the LOD offset table; it does for all 12,982 ODOL files
+on the data drive (v40, v48, v49, v50, v56).  If it ever does not, the reader falls back to
+locating the table structurally (the unique place where 2n integers describe n contiguous
+ranges ending at EOF) and drops the header details (`info["header"] == "located"`).
+
+Observed, differing from the internal spec: in v54+ the 13 special-LOD indices are memory,
+geometry, **buoyancy (2e13)**, fire geometry, view geometry, ... - the extra entry is the third,
+not the last (checked against LOD resolutions on 4,632 files).
+
+Also from the internal spec, replacing earlier assumptions: LZO starts at version 44 (the wiki
+says 47); the embedded-material extension block is keyed on the material version (16 / 20), not
+the file version; UV decode is `(raw + 32767) / 65534`; version 45 normals have the opposite
+sign; the two arrays before the faces are point/vertex maps (the wiki calls them edges); proxy
+records carry selection, bone and section indices; MLOD `#UVSet#` taggs hold further UV sets
+(set 1 = the second UV set used by multi-material masks).
 
 ### LOD body
 
@@ -77,5 +91,5 @@ prefix where 2n integers describe n contiguous ranges ending at EOF.  This found
 
 ### Not implemented
 
-Skeleton and animation classes, the rest of ModelInfo (mass, class/damage strings), edges,
-LOD frames (skipped), ST coordinates, bone weights.  ODOL v7 (OFP) and v58+ (Arma 3) are rejected.
+Animation bone/axis tables (skipped), LOD keyframes (skipped), tangent frames, vertex bone weights,
+MLOD proxy transforms, embedded material versions below 7.  ODOL v7 (OFP) and v58+ (Arma 3) are rejected.

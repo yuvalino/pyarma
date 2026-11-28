@@ -59,6 +59,9 @@ class Proxy:
     name: str
     transform: np.ndarray     # (4, 3) rows [aside, up, dir, position]
     index: int = 0
+    selection: int = -1       # ODOL: index of the proxy's named selection
+    bone: int = -1            # ODOL: bone the proxy is attached to (-1 = none)
+    section: int = -1         # ODOL: section holding its placeholder triangle
 
 
 @dataclass
@@ -77,6 +80,7 @@ class Lod:
     #: ODOL only: embedded material records ({"name", "type", "stages": [texture, ...], ...})
     material_info: list[dict] = field(default_factory=list)
     uvs2: np.ndarray | None = None               # second UV set (multi-material masks), if present
+    vertex_to_point: np.ndarray | None = None    # ODOL: vertex -> editor point index, when stored
     face_count: int = 0                          # polygons in the file (quads count once)
     point_count: int = 0                         # points in the file before vertex splitting
 

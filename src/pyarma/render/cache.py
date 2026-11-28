@@ -38,8 +38,29 @@ def cache_dir() -> Path:
     return p
 
 
+_CODE_STAMP = None
+
+
+def _code_stamp() -> str:
+    """Hash of the parser/build sources: cache entries die with the code that produced them."""
+    global _CODE_STAMP
+    if _CODE_STAMP is None:
+        h = hashlib.sha1()
+        core = Path(__file__).resolve().parent.parent / "core"
+        files = sorted((core / "p3d").glob("*.py")) + [core / "paa.py", core / "material.py", core / "config.py",
+                                                       core / "io.py", Path(__file__).resolve()]
+        for f in files:
+            try:
+                h.update(f.read_bytes())
+            except OSError:
+                pass
+        _CODE_STAMP = h.hexdigest()[:12]
+    return _CODE_STAMP
+
+
 def _key(kind: str, stamp) -> str:
-    h = hashlib.sha1(repr((CACHE_VERSION, kind, stamp)).encode("utf-8")).hexdigest()
+    code = _code_stamp() if kind in ("model", "texture") else ""
+    h = hashlib.sha1(repr((CACHE_VERSION, code, kind, stamp)).encode("utf-8")).hexdigest()
     return h[:24]
 
 

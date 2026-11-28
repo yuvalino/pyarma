@@ -189,3 +189,45 @@ def test_tga_texture_falls_back_to_paa(tmp_path):
     assert store.texture_path("a\\missing.tga") == "a\\missing.tga"
     t = store.texture("a\\x_ca.tga")
     assert t is not None and (t.width, t.height, t.format) == (4, 4, "bc1")
+
+
+def test_dayz_header_is_parsed_not_guessed():
+    """The full v56 header walk lands exactly on the LOD table and exposes the model info."""
+    path = data_path("DZ", "structures", "residential", "houses", "House_1W01.p3d")
+    m = p3d.read_p3d(path)
+    info = m.info
+    assert info["header"] == "parsed"
+    assert info["class"] == "house" and info["mass"] > 1000
+    assert info["skeleton"]["name"] and len(info["skeleton"]["bones"]) == 3
+    assert [a["name"].lower() for a in info["animations"]] == ["doors1", "doors2", "doors3"]
+    assert all(a["type"] == "rotation" for a in info["animations"])
+    sp = info["special_lods"]
+    from pyarma.core.p3d import lod_kind
+    for name in ("memory", "geometry", "roadway", "paths"):
+        assert lod_kind(m.resolutions[sp[name]]) == name
+    assert len(info["permanent"]) == len(m.resolutions)
+    # the structural fallback finds the same table
+    from pyarma.core.p3d import odol
+    data = path.read_bytes()
+    assert odol._find_lod_table(data, len(m.resolutions), 100) + 8 * len(m.resolutions) <= min(
+        s for s, _ in info["lod_ranges"])
+    assert odol._table_ok(data, odol._find_lod_table(data, len(m.resolutions), 100), len(m.resolutions))
+
+
+def test_header_parsed_for_every_sampled_file():
+    files = _dz_files()[::40]
+    for f in files:
+        m = p3d.read_p3d(f)
+        if m.format == "ODOL":
+            assert m.info["header"] == "parsed", f
+    a2 = data_path("ca", "plants_pmc", "bush", "b_hip2s_pmc.p3d")
+    assert p3d.read_p3d(a2).info["header"] == "parsed"
+
+
+def test_proxy_records_link_to_sections():
+    m = p3d.read_p3d(data_path("DZ", "structures", "residential", "houses", "House_1W01.p3d"))
+    lod = m.lods[0]
+    hidden = [i for i, s in enumerate(lod.sections) if s.flags & 0x10000000]
+    assert hidden == [0]
+    assert len(lod.proxies) == 19 and {p.section for p in lod.proxies} == {0}
+    assert all(0 <= p.selection < len(lod.selections) for p in lod.proxies)

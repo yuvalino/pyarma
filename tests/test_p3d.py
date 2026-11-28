@@ -373,3 +373,20 @@ def test_dayz_odol_matches_its_mlod_source():
     assert min(dots) > 0.97
 
 
+def test_mlod_second_uv_set():
+    """#UVSet# 1 is the second UV set; it takes part in vertex splitting."""
+    lod_bytes = bytearray(build_mlod_lod(1.0))
+    # per face corner (4 for the quad, 3 for the triangle): u2, v2
+    uv2 = struct.pack("<I", 1) + struct.pack("<14f", 0.1, 0.1, 0.2, 0.1, 0.2, 0.2, 0.1, 0.2, 0.9, 0.9, 0.8, 0.9, 0.9, 0.8)
+    marker = lod_bytes.index(b"\x01#EndOfFile#")
+    lod_bytes[marker:marker] = tagg("#UVSet#", uv2)
+    m = p3d.read_p3d(b"MLOD" + struct.pack("<II", 0x101, 1) + bytes(lod_bytes))
+    lod = m.lods[0]
+    assert lod.uvs2 is not None and lod.uvs2.shape == lod.uvs.shape == (7, 2)
+    quad = lod.uvs2[np.unique(lod.indices[:2])]
+    assert sorted((round(float(u), 3), round(float(v), 3)) for u, v in quad) == [
+        (0.1, 0.1), (0.1, 0.2), (0.2, 0.1), (0.2, 0.2)]
+    tri = lod.uvs2[np.unique(lod.indices[2:])]
+    assert float(tri.min()) == pytest.approx(0.8) and float(tri.max()) == pytest.approx(0.9)
+    # without the tagg there is no second set
+    assert p3d.read_p3d(build_mlod()).lods[0].uvs2 is None

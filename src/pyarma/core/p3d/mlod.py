@@ -9,6 +9,8 @@ from .model import Lod, Model, P3dError, Proxy, Section
 __all__ = ["read_mlod"]
 
 _FACE_DTYPE = np.dtype([("point", "<u4"), ("normal", "<u4"), ("u", "<f4"), ("v", "<f4")])
+_CORNER_DTYPE = np.dtype([("point", "<u4"), ("normal", "<u4"), ("u", "<f4"), ("v", "<f4"),
+                          ("u2", "<f4"), ("v2", "<f4")])
 
 
 def _triangulate(face_verts: list[np.ndarray], face_types: np.ndarray):
@@ -33,7 +35,7 @@ def _triangulate(face_verts: list[np.ndarray], face_types: np.ndarray):
         parts.append(q[:, [0, 2, 1, 0, 3, 2]].reshape(-1))
         owners.append(np.repeat(f_idx[quad_mask], 2))
     if not parts:
-        return np.zeros(0, dtype=_FACE_DTYPE), np.zeros(0, dtype=np.int64)
+        return np.zeros(0, dtype=_CORNER_DTYPE), np.zeros(0, dtype=np.int64)
     return np.concatenate(parts), np.concatenate(owners)
 
 
@@ -67,6 +69,7 @@ def _read_lod(r: BinaryReader) -> Lod:
     if r.bytes(4) != b"TAGG":
         raise P3dError(f"TAGG marker expected at {r.pos - 4}")
     properties: dict[str, str] = {}
+    uv2_corners = None
     selections: dict[str, np.ndarray] = {}
     sel_faces: dict[str, np.ndarray] = {}
     while True:
@@ -79,7 +82,18 @@ def _read_lod(r: BinaryReader) -> Lod:
         end = r.pos + size
         if name == "#EndOfFile#":
             break
-        if name == "#Property#" and size >= 128:
+        if name == "#UVSet#" and size >= 4:
+            set_id = r.u32()
+            want = int(face_types.sum()) * 8
+            if set_id == 1 and size - 4 == want:
+                flat = r.array("<f4", want // 4).reshape(-1, 2)
+                uv2_corners = np.zeros((n_faces, 4, 2), np.float32)
+                k = 0
+                for i in range(n_faces):
+                    c = int(face_types[i])
+                    uv2_corners[i, :c] = flat[k:k + c]
+                    k += c
+        elif name == "#Property#" and size >= 128:
             key = r.fixed_str(64)
             properties[key.lower()] = r.fixed_str(64)
         elif not name.startswith("#") and size == n_points + n_faces:
@@ -90,7 +104,12 @@ def _read_lod(r: BinaryReader) -> Lod:
     resolution = r.f32()
 
     # ---- build render-ready arrays -----------------------------------------
-    tri_corners, owner = _triangulate(corners, face_types)
+    full = np.zeros((n_faces, 4), dtype=_CORNER_DTYPE)
+    for f in ("point", "normal", "u", "v"):
+        full[f] = corners[f]
+    if uv2_corners is not None:
+        full["u2"], full["v2"] = uv2_corners[..., 0], uv2_corners[..., 1]
+    tri_corners, owner = _triangulate(full, face_types)
     # group triangles into sections by (texture, material), keeping first-seen order
     keys: dict[tuple[str, str], int] = {}
     face_sec = np.zeros(n_faces, dtype=np.int64)
@@ -107,6 +126,7 @@ def _read_lod(r: BinaryReader) -> Lod:
         positions = pts["pos"][pi].astype(np.float32) if n_points else np.zeros((0, 3), np.float32)
         normals = (-file_normals[ni]).astype(np.float32) if n_normals else np.zeros((len(uniq), 3), np.float32)
         uvs = np.stack([uniq["u"], uniq["v"]], -1).astype(np.float32)
+        uvs2 = np.stack([uniq["u2"], uniq["v2"]], -1).astype(np.float32) if uv2_corners is not None else None
         indices = inverse.reshape(-1, 3).astype(np.uint32)
         point_of_vertex = pi
     else:
@@ -114,6 +134,7 @@ def _read_lod(r: BinaryReader) -> Lod:
         positions = pts["pos"].astype(np.float32)
         normals = np.zeros_like(positions)
         uvs = np.zeros((n_points, 2), np.float32)
+        uvs2 = None
         indices = np.zeros((0, 3), np.uint32)
         point_of_vertex = np.arange(n_points)
     sections = []
@@ -139,7 +160,7 @@ def _read_lod(r: BinaryReader) -> Lod:
     textures = sorted({k[0] for k in keys if k[0]})
     materials = sorted({k[1] for k in keys if k[1]})
     return Lod(resolution, positions, normals, uvs, indices, sections, properties, selections, proxies,
-               textures, materials, face_count=n_faces, point_count=n_points)
+               textures, materials, face_count=n_faces, point_count=n_points, uvs2=uvs2)
 
 
 def read_mlod(data: bytes, source: str = "") -> Model:

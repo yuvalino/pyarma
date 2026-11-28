@@ -24,7 +24,7 @@ class OdolContext:
 
     def __init__(self, version: int):
         self.version = version
-        self.lzo = version >= 47
+        self.lzo = version >= 44
         self.dayz = 53 <= version <= 57          # DayZ flavour of the v5x family
         # v64+ (Arma 3) flags every array with a "compressed" byte instead of the 1024 rule
         self.flagged_compression = version >= 64
@@ -108,12 +108,118 @@ def _find_lod_table(buf: bytes, n: int, start: int) -> int:
     raise P3dError("LOD offset table not found")
 
 
+_ANIM_TYPES = ["rotation", "rotationX", "rotationY", "rotationZ", "translation", "translationX",
+               "translationY", "translationZ", "direct", "hide"]
+_SPECIAL_LODS = ["memory", "geometry", "fire_geometry", "view_geometry", "view_pilot_geometry",
+                 "view_gunner_geometry", "view_commander", "view_cargo_geometry", "land_contact", "roadway",
+                 "paths", "hitpoints", "special_13"]
+
+
+def _read_model_info_tail(r: BinaryReader, version: int, n: int, info: dict) -> int:
+    """Walk the rest of the header (after the centre of mass) up to the LOD offset table.
+
+    Fills ``info`` (skeleton, mass, class/damage, special LOD indices, animations) and returns
+    the offset of the table.  Layout: internal spec "odol" (header) / wiki ``P3D_Model_Info``.
+    """
+    ctx = OdolContext(version)
+    info["inverse_inertia"] = [float(x) for x in r.array("<f4", 9)]
+    info["auto_center"], info["lock_auto_center"] = bool(r.u8()), bool(r.u8())
+    info["can_occlude"], info["can_be_occluded"] = bool(r.u8()), bool(r.u8())
+    if version >= 53:
+        r.u8()
+        r.f32()
+    if version >= 56:
+        r.u32()
+    if version >= 42:
+        info["thermal"] = [float(x) for x in r.array("<f4", 6 if version >= 43 else 4)]
+    if version >= 33:
+        info["force_not_alpha"] = bool(r.u8())
+    if version >= 37:
+        info["shadow_source"] = r.u32()
+        info["prefer_shadow_volume"] = bool(r.u8())
+    if version >= 48:
+        r.f32()                 # shadow offset
+    info["animated"] = bool(r.u8())
+    skeleton = {"name": r.asciiz(), "bones": []}
+    if skeleton["name"]:
+        skeleton["discrete"] = bool(r.u8())
+        for _ in range(_count(r, 4096, "bone")):
+            bone = r.asciiz()
+            skeleton["bones"].append((bone, r.asciiz()))
+        if version > 40:
+            r.asciiz()          # obsolete pivots name
+    info["skeleton"] = skeleton
+    info["map_type"] = r.u8()
+    ctx.array(r, "<f4")         # per-point masses
+    info["mass"], info["inverse_mass"], info["armor"], info["inverse_armor"] = (float(x) for x in r.array("<f4", 4))
+    idx = r.array("i1", 13 if version >= 54 else 12)
+    # v54+ has a 13th entry.  Observed on all of P:\DZ: it sits at position 2 and points at the
+    # 2e13 "buoyancy" LOD when a model has one; the remaining entries keep their order.
+    names = _SPECIAL_LODS[:12] if version < 54 else _SPECIAL_LODS[:2] + ["buoyancy"] + _SPECIAL_LODS[2:12]
+    info["special_lods"] = {name: int(i) for name, i in zip(names, idx) if i >= 0}
+    info["min_shadow"] = r.u32()
+    if version >= 38:
+        info["can_blend"] = bool(r.u8())
+    info["class"] = r.asciiz()
+    info["damage"] = r.asciiz()
+    info["frequent"] = bool(r.u8())
+    if version >= 31:
+        info["unused_selections"] = [r.asciiz() for _ in range(_count(r, 4096, "unused selection"))]
+    if version >= 56:
+        r.u8()
+    animations = []
+    if r.u8():
+        for _ in range(_count(r, 8192, "animation")):
+            kind = r.u32()
+            anim = {"type": _ANIM_TYPES[kind] if kind < len(_ANIM_TYPES) else str(kind), "name": r.asciiz(),
+                    "source": r.asciiz()}
+            anim["min_phase"], anim["max_phase"], anim["min_value"], anim["max_value"] = (
+                float(x) for x in r.array("<f4", 4))
+            anim["source_address"] = r.u32()
+            if kind <= 7:
+                anim["range"] = [r.f32(), r.f32()]
+            elif kind == 8:
+                r.skip(32)
+            elif kind == 9:
+                anim["hide_value"] = r.f32()
+            else:
+                raise P3dError(f"unknown animation type {kind} at {r.pos}")
+            animations.append(anim)
+        m = r.u32()
+        if m > 4096:
+            raise P3dError("implausible animation LOD count")
+        for _ in range(m):
+            for _ in range(_count(r, 4096, "anim bone")):
+                r.skip(4 * _count(r, 8192, "anim index"))
+        kinds = [_ANIM_TYPES.index(a["type"]) if a["type"] in _ANIM_TYPES else 99 for a in animations]
+        for _ in range(m):
+            for k in kinds:
+                if r.i32() != -1 and k <= 7:
+                    r.skip(24)
+    info["animations"] = animations
+    return r.pos
+
+
+def _table_ok(buf: bytes, pos: int, n: int) -> bool:
+    size = len(buf)
+    if pos + 8 * n > size:
+        return False
+    v = struct.unpack_from(f"<{2 * n}I", buf, pos)
+    pairs = sorted(zip(v[:n], v[n:]))
+    if pairs[0][0] < pos + 8 * n or pairs[-1][1] != size:
+        return False
+    return all(s < e for s, e in pairs) and all(pairs[i][1] == pairs[i + 1][0] for i in range(n - 1))
+
+
+SUPPORTED_VERSIONS = tuple(range(40, 53)) + (53, 54, 56)
+
+
 def _read_header(buf: bytes):
     r = BinaryReader(buf)
     if r.bytes(4) != b"ODOL":
         raise P3dError("not an ODOL file")
     version = r.u32()
-    if version < 40 or version > 57:
+    if version not in SUPPORTED_VERSIONS:
         raise P3dError(f"unsupported ODOL version {version}")
     n = r.u32()
     if not 0 < n <= 64:
@@ -136,10 +242,25 @@ def _read_header(buf: bytes):
     info["geometry_center"] = r.vec3()
     info["center_of_mass"] = r.vec3()
     fixed_end = r.pos
-    table = _find_lod_table(buf, n, fixed_end)
+    # Primary: walk the documented header.  Fallback: locate the table structurally (the
+    # only thing a renderer needs), which also covers files whose header deviates.
+    table = None
+    try:
+        pos = _read_model_info_tail(r, version, n, info)
+        if _table_ok(buf, pos, n):
+            table = pos
+            info["header"] = "parsed"
+    except (P3dError, EOFError, struct.error, IndexError, UnicodeDecodeError):
+        pass
+    if table is None:
+        table = _find_lod_table(buf, n, fixed_end)
+        info["header"] = "located"
+        for key in ("skeleton", "animations", "class", "damage", "special_lods", "mass"):
+            info.pop(key, None)
     r.seek(table)
     starts = [r.u32() for _ in range(n)]
     ends = [r.u32() for _ in range(n)]
+    info["permanent"] = [bool(b) for b in r.array("u1", n)] if r.pos + n <= len(buf) else []
     return version, resolutions, bbox_min, bbox_max, center, info, starts, ends
 
 
@@ -162,10 +283,13 @@ def _read_material(r: BinaryReader, ctx: OdolContext) -> dict:
     name = r.asciiz()
     mtype = r.u32()
     r.skip(6 * 16)              # emissive, ambient, diffuse, forcedDiffuse, specular, specular2
-    if ctx.dayz:
-        # DayZ extension block (extra colours / thermal values), see docs:
-        # 56 bytes in material type 16 (v53), 104 bytes in type 20 (v54..v56)
-        r.skip(104 if mtype >= 20 else 56)
+    # DayZ material versions carry an extension block here: 56 bytes in version 16, 104 in version 20
+    if mtype == 16:
+        r.skip(56)
+    elif mtype == 20:
+        r.skip(104)
+    elif mtype > 11:
+        raise P3dError(f"unknown embedded material version {mtype} at {r.pos}")
     r.f32()                     # specular power
     pixel_shader = r.u32()
     vertex_shader = r.u32()
@@ -242,9 +366,9 @@ def _read_uvset(r: BinaryReader, ctx: OdolContext) -> np.ndarray:
         min_u, min_v, max_u, max_v = r.f32(), r.f32(), r.f32(), r.f32()
         raw = ctx.condensed(r, np.dtype([("u", "<i2"), ("v", "<i2")]))
         uv = np.empty((raw.size, 2), dtype=np.float32)
-        scale = 1.0 / 65535.0
-        uv[:, 0] = (raw["u"].astype(np.float32) * scale + 0.5) * (max_u - min_u) + min_u
-        uv[:, 1] = (raw["v"].astype(np.float32) * scale + 0.5) * (max_v - min_v) + min_v
+        scale = 1.0 / 65534.0
+        uv[:, 0] = (raw["u"].astype(np.float32) + 32767.0) * scale * (max_u - min_u) + min_u
+        uv[:, 1] = (raw["v"].astype(np.float32) + 32767.0) * scale * (max_v - min_v) + min_v
         return uv
     return ctx.condensed(r, np.dtype(("<f4", 2))).astype(np.float32)
 
@@ -259,11 +383,10 @@ def _read_lod(buf: bytes, start: int, end: int, ctx: OdolContext, resolution: fl
         name = r.asciiz()
         tm = r.array("<f4", 12).reshape(4, 3).copy()
         seq = r.u32()
-        r.u32()                 # named selection index
-        r.i32()                 # bone index
-        if v >= 40:
-            r.u32()             # section index
-        proxies.append(Proxy(name, tm, seq))
+        sel = r.u32()           # named selection index
+        bone = r.i32()          # bone index
+        sec = r.u32() if v >= 40 else -1    # section holding the placeholder triangle
+        proxies.append(Proxy(name, tm, seq, selection=sel, bone=bone, section=sec))
     # sub-skeleton -> skeleton bone map.  Documented as "potentially compressed", but the one
     # file that has a map of 1024+ bytes (a character with 256+ entries) stores it raw.
     mark = r.pos
@@ -290,8 +413,8 @@ def _read_lod(buf: bytes, start: int, end: int, ctx: OdolContext, resolution: fl
     textures = [r.asciiz() for _ in range(_count(r, 4096, "texture"))]
     materials = [_read_material(r, ctx) for _ in range(_count(r, 4096, "material"))]
     # ---- edges --------------------------------------------------------------
-    ctx.array(r, "<u2")
-    ctx.array(r, "<u2")
+    ctx.array(r, "<u2")                         # point -> vertex map
+    vertex_to_point = ctx.array(r, "<u2")       # vertex -> editor point map (often empty)
     # ---- faces --------------------------------------------------------------
     n_faces = r.u32()
     r.u32()                     # allocation size
@@ -374,6 +497,8 @@ def _read_lod(buf: bytes, start: int, end: int, ctx: OdolContext, resolution: fl
     pts = ctx.array(r, np.dtype(("<f4", 3)))
     if v >= 45:
         normals = _decode_normals(ctx.condensed(r, "<u4"))
+        if v == 45:
+            normals = -normals      # version 45 stored the opposite sign
     else:
         normals = -ctx.condensed(r, np.dtype(("<f4", 3))).astype(np.float32)
     positions = (pts + center).astype(np.float32) if pts.size else np.zeros((0, 3), np.float32)
@@ -386,7 +511,8 @@ def _read_lod(buf: bytes, start: int, end: int, ctx: OdolContext, resolution: fl
         raise P3dError(f"face index {int(indices.max())} out of range ({nv} vertices)")
     return Lod(resolution, positions, normals, uvs, indices, sections, properties, selections, proxies,
                textures, [m["name"] for m in materials], materials, face_count=n_faces, point_count=nv,
-               uvs2=uvs2 if uvs2 is not None and uvs2.shape[0] == nv else None)
+               uvs2=uvs2 if uvs2 is not None and uvs2.shape[0] == nv else None,
+               vertex_to_point=vertex_to_point if vertex_to_point.size == nv else None)
 
 
 def _count(r: BinaryReader, limit: int, what: str) -> int:
