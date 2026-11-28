@@ -24,7 +24,7 @@ import numpy as np
 __all__ = ["cache_dir", "write_pack", "read_pack", "Satellite", "load_world", "ModelStore",
            "GpuModel", "GpuLod", "TextureData", "CACHE_VERSION"]
 
-CACHE_VERSION = 5
+CACHE_VERSION = 6
 _MAGIC = b"PYARMA1\0"
 
 
@@ -299,7 +299,10 @@ class TextureData:
     width: int
     height: int
     mips: list            # list of (width, height, bytes-like)
-    alpha: bool = False
+    alpha: bool = False   # the texture declares transparency (PAA FLAG tag, or procedural alpha < 1)
+    avg: tuple = (0.5, 0.5, 0.5, 1.0)     # AVGC tag, sRGB-encoded 0..1
+    max: tuple = (1.0, 1.0, 1.0, 1.0)     # MAXC tag, sRGB-encoded 0..1
+    flag: int = 0                         # PAA FLAG tag: bit 0 = alpha blended, bit 1 = alpha tested
 
 
 @dataclass
@@ -321,7 +324,7 @@ class GpuModel:
     info: dict = field(default_factory=dict)
 
 
-_COLOR_RE = re.compile(r"#\(\s*argb\s*,[^)]*\)\s*color\(\s*([^)]*)\)", re.I)
+_COLOR_RE = re.compile(r"#\(\s*(?:argb|rgb|ai|a|i)\s*,[^)]*\)\s*color\(\s*([^)]*)\)", re.I)
 
 
 def procedural_color(path: str):
@@ -342,14 +345,42 @@ def procedural_color(path: str):
     return tuple(vals[:4])
 
 
-def build_sections(lod, fs=None) -> list:
+HIDDEN_SECTION_FLAGS = 0x400000 | 0x10000000      # hidden face, hidden proxy face
+_FLAG_BLEND, _FLAG_TEST, _FLAG_CLAMP_U, _FLAG_CLAMP_V = 0x100, 0x200, 0x4000, 0x8000
+
+
+def _texture_flag(path: str, fs) -> int:
+    """PAA ``FLAG`` value of a texture (bit 0 blend, bit 1 test); procedural colours blend when a < 1."""
+    col = procedural_color(path)
+    if col is not None:
+        return 1 if col[3] < 1.0 else 0
+    if not path or path.startswith("#") or fs is None:
+        return 0
+    try:
+        from ..core import paa
+        low = path.lower()
+        if low.endswith((".tga", ".png")) and not fs.exists(path):
+            path = path[:-4] + ".paa"
+        f = paa.read_paa(fs.read(path)).tags.get("FLAG")
+        return struct.unpack_from("<I", f)[0] if f and len(f) >= 4 else 0
+    except Exception:       # noqa: BLE001 - unknown texture: treat as opaque
+        return 0
+
+
+def build_sections(lod, fs=None, binarized: bool | None = None) -> list:
     """Per-section draw records for a LOD: which triangles, which textures, which shading path.
 
-    ``kind`` is ``"simple"`` (one colour texture) or ``"multi"`` (multi-material: four colour
-    maps blended by a mask).  Materials come from the ODOL-embedded records, or from the
-    .rvmat file (through ``fs``) for MLOD models.  Proxy placeholder triangles are dropped.
+    * ``kind``: ``"simple"`` (one base colour texture) or ``"multi"`` (four colour layers by mask);
+    * ``texture``: the section's texture, else stage 0 of its material, else "" (white);
+    * ``alpha``: ``"opaque"``, ``"test"`` or ``"blend"``.  Binarized models carry the decision in
+      their section flags; for MLOD it is derived from the shader and the texture's FLAG tag;
+    * hidden sections (hidden faces, proxy placeholder triangles) are left out.
+
+    Materials come from the ODOL-embedded records, or from the .rvmat (through ``fs``).
     """
     from ..core import material as _mat
+    if binarized is None:
+        binarized = bool(lod.material_info) or any(s.flags for s in lod.sections)
     embedded = {m["name"]: m for m in lod.material_info}
     cache: dict = {}
 
@@ -364,29 +395,37 @@ def build_sections(lod, fs=None) -> list:
         return cache[name]
 
     secs = []
-    total = int(lod.indices.size)
     for s in lod.sections:
-        if s.count <= 0:
+        if s.count <= 0 or s.flags & HIDDEN_SECTION_FLAGS:
             continue
         mat = material_of(s.material)
-        if not s.texture and mat is None and lod.proxies:
-            continue                    # proxy placeholder triangles: no texture, no material
-        rec = {"start": int(s.start) * 3, "count": int(s.count) * 3, "texture": s.texture, "flags": int(s.flags),
-               "kind": "simple", "foliage": bool(mat and mat.is_foliage), "material": s.material,
-               "shader": mat.shader_name if mat else ""}
-        if mat is not None and mat.is_multi:
-            gens = [mat.texgen(i) for i in range(5)]
+        multi = mat is not None and mat.is_multi
+        texture = s.texture or (mat.stage(0) if mat is not None else "")
+        if binarized:
+            alpha = "blend" if s.flags & _FLAG_BLEND else "test" if s.flags & _FLAG_TEST else "opaque"
+        else:
+            flag = _texture_flag(s.texture, fs)
+            alpha = "blend" if flag & 1 else "test" if flag & 2 else "opaque"
+        if mat is not None:
+            if mat.forces_alpha_test or (alpha == "blend" and mat.alpha_test_flag):
+                alpha = "test"
+        if multi:
+            alpha = "opaque"
+        rec = {"start": int(s.start) * 3, "count": int(s.count) * 3, "texture": texture, "flags": int(s.flags),
+               "kind": "simple", "alpha": alpha, "foliage": bool(mat and mat.is_foliage),
+               "clamp": [bool(s.flags & _FLAG_CLAMP_U), bool(s.flags & _FLAG_CLAMP_V)],
+               "no_zwrite": bool(mat and mat.flag("NoZWrite")), "additive": bool(mat and mat.flag("AddBlend")),
+               "material": s.material, "shader": mat.shader_name if mat else ""}
+        if multi:
+            gens = [mat.slot(k) for k in range(5)]       # layer k -> texgen k, mask/macro -> texgen 4
             rec.update(kind="multi", co=[mat.stage(i) for i in range(4)], mask=mat.stage(4), mc=mat.stage(9),
-                       xf=[list(g.u) + list(g.v) for g in gens], mask_uv2=bool(gens[4].second_set))
-        elif not s.texture and mat is not None:
-            # no face texture: fall back to the first colour map among the stages
-            rec["texture"] = next((t for t in mat.stages
-                                   if t.lower().rsplit(".", 1)[0].endswith(("_co", "_ca"))), "")
+                       xf=[g.row() for g in gens], uvset=[1 if g.second_set else 0 for g in gens],
+                       mask_uv2=bool(gens[4].second_set))
         secs.append(rec)
-    covered = sum(r["count"] for r in secs)
-    if not secs or (covered < total * 0.5 and not lod.proxies):
-        secs = [{"start": 0, "count": total, "texture": "", "flags": 0, "kind": "simple", "foliage": False,
-                 "material": "", "shader": ""}]
+    if not secs and lod.indices.size and not any(s.flags & HIDDEN_SECTION_FLAGS for s in lod.sections):
+        secs = [{"start": 0, "count": int(lod.indices.size), "texture": "", "flags": 0, "kind": "simple",
+                 "alpha": "opaque", "foliage": False, "clamp": [False, False], "no_zwrite": False,
+                 "additive": False, "material": "", "shader": ""}]
     return secs
 
 
@@ -406,7 +445,7 @@ def _build_model(data: bytes, name: str, fs=None) -> tuple[dict, dict]:
             continue
         uv2 = lod.uvs2 if lod.uvs2 is not None else lod.uvs
         v = np.concatenate([lod.positions, lod.normals, lod.uvs, uv2], axis=1).astype(np.float32)
-        secs = build_sections(lod, fs)
+        secs = build_sections(lod, fs, binarized=model.format == "ODOL")
         arrays[f"v{n}"] = v
         arrays[f"i{n}"] = lod.indices.reshape(-1).astype(np.uint32)
         lods_meta.append({"key": n, "resolution": float(lod.resolution), "sections": secs})
@@ -443,9 +482,14 @@ def _build_texture(data: bytes) -> tuple[dict, dict]:
         raw = m.data if fmt != "rgba8" else m.rgba().tobytes()
         arrays[f"m{n}"] = np.frombuffer(raw, dtype=np.uint8)
         mips.append([m.width, m.height])
-    alpha = fmt in ("bc2", "bc3") or p.has_alpha or p.format in (paa.PAA_ARGB4444, paa.PAA_ARGB1555,
-                                                                paa.PAA_ARGB8888, paa.PAA_AI88)
-    return {"format": fmt, "mips": mips, "alpha": bool(alpha)}, arrays
+    def colour(tag, default):
+        v = p.tags.get(tag)
+        return [v[2] / 255, v[1] / 255, v[0] / 255, v[3] / 255] if v and len(v) >= 4 else default
+
+    f = p.tags.get("FLAG")
+    flag = struct.unpack_from("<I", f)[0] if f and len(f) >= 4 else 0
+    return {"format": fmt, "mips": mips, "alpha": bool(flag), "flag": int(flag),
+            "avg": colour("AVGC", [0.5, 0.5, 0.5, 1.0]), "max": colour("MAXC", [1.0, 1.0, 1.0, 1.0])}, arrays
 
 
 def _run_workers(jobs, spec, workers: int, progress=None):
@@ -587,7 +631,9 @@ class ModelStore:
         col = procedural_color(path)
         if col is not None:
             px = (np.clip(np.array(col), 0, 1) * 255 + 0.5).astype(np.uint8)
-            return TextureData("rgba8", 1, 1, [(1, 1, px.tobytes())], alpha=col[3] < 1.0)
+            c4 = tuple(float(x) for x in np.clip(np.array(col), 0, 1))
+            return TextureData("rgba8", 1, 1, [(1, 1, px.tobytes())], alpha=col[3] < 1.0, avg=c4, max=c4,
+                               flag=1 if col[3] < 1.0 else 0)
         if not path or path.startswith("#"):
             return None
         path = self.texture_path(path)
@@ -608,7 +654,9 @@ class ModelStore:
         mips = [(w, h, arrays[f"m{n}"]) for n, (w, h) in enumerate(meta["mips"])]
         if not mips:
             return None
-        return TextureData(meta["format"], mips[0][0], mips[0][1], mips, meta["alpha"])
+        return TextureData(meta["format"], mips[0][0], mips[0][1], mips, meta["alpha"],
+                           tuple(meta.get("avg", (0.5, 0.5, 0.5, 1.0))), tuple(meta.get("max", (1.0, 1.0, 1.0, 1.0))),
+                           int(meta.get("flag", 0)))
 
 
 def _worker_build_local(job, fs):

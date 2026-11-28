@@ -1,57 +1,75 @@
 # Materials and section texturing (`pyarma.core.material`, `pyarma.render.cache.build_sections`)
 
-How a model section gets its colour.  Sources as in [README.md](README.md).
+How a model section gets its colour.  Sources as in [README.md](README.md), plus
+**internal spec: model texturing** - a plain-language specification written for this project by
+a separate author (not part of this repository).  Where a behaviour was first inferred from
+data and later replaced by the spec, the table says so.
 
-## Where the material comes from
+## Material records
 
 | Fact | Source |
 |---|---|
-| An ODOL LOD embeds every material it uses: stage textures, a list of UV transforms ("texgens") and, per stage, the index of its transform | wiki `P3D_File_Format_-_ODOLV4x` (`LodMaterial`, `LodStageTexture.TransformIndex`, `LodStageTransform`) |
-| A texgen = `ulong uvSource` + 12 floats: rows aside, up, dir, pos; `u' = u*aside.x + v*up.x + pos.x`, `v' = u*aside.y + v*up.y + pos.y` | wiki (layout); the formula was checked on `house_1w01.p3d`: embedded values `1.75, 1.75, pos.y 0.15` equal the rvmat's `aside[]={1.75,0,0}; up[]={0,1.75,0}; pos[]={0,0.15,0}` |
-| MLOD faces name an `.rvmat` file instead; the same data is in its `StageN { texture; texGen / uvSource + uvTransform }` and `TexGenN` classes | wiki `Multimaterial` (example rvmat); observed in `P:\DZ\structures\residential\houses\data\housev_1i1_int_multi.rvmat` |
-| `uvSource` value 1 = first UV set (`"tex"`); value 5 = second UV set (`"tex1"`) | wiki lists 1 = "Tex"; 5 = `tex1` observed: every embedded mask stage whose rvmat says `uvSource = "tex1"` stores 5 (house_1w01, a_castle_bastion) |
-| Pixel shader ids (102 Super, 103 Multi, 107 Tree, 114 TreeAdv, 116 TreeAdvTrunk, ...) | wiki `P3D_File_Format_-_ODOLV4x` (reference table) |
-| An ODOL LOD stores further UV sets after the first in its vertex table | wiki (`UVSets[nUVs-1]`); observed: second set of the house lies in 0..1 |
+| An ODOL LOD embeds every material it uses: numbered stage textures, a list of UV generators ("texgens"), per stage the index of its texgen, and one extra thermal stage that is not a numbered stage | wiki `P3D_File_Format_-_ODOLV4x`; thermal stage kept separate per internal spec: model texturing |
+| Texgen = `ulong uvSource` + 12 floats (rows aside, up, dir, pos); `u' = u*aside.x + v*up.x + pos.x`, `v' = u*aside.y + v*up.y + pos.y` | wiki (layout); formula first checked on `house_1w01.p3d` against its rvmat, confirmed by the internal spec |
+| `uvSource`: 0 none, 1 first UV set (`tex`), 5 second UV set (`tex1`), others position/normal based | 1 from the wiki, 5 first observed (mask stages of house_1w01 / a_castle_bastion); full list from the internal spec |
+| rvmat files: `StageN { texture; texGen }` + `TexGenK { uvSource; class uvTransform }`, or old style where each `StageN` carries its own `uvSource`/`uvTransform`; a stage without `texGen` uses texgen N (max 7); classes may inherit (`class TexGen5 : TexGen0 {};`), nested classes included | wiki `Multimaterial` (example); observed in DayZ rvmats; rules from the internal spec.  Checked: the loose rvmat of house_1w01's wall material gives the same stages and texgens as the embedded record |
+| Pixel shader ids (102 Super, 103 Multi, 107 Tree, 114 TreeAdv, 116 TreeAdvTrunk, 127 SuperExt, ...) | wiki table, completed from the internal spec |
+| Material render flags by bit: 1 NoZWrite, 6 AddBlend, 7-9 AlphaTest32/64/128, ... | internal spec: model texturing |
+| A section's material index outside the LOD's material list is followed by a material *name* string (normally empty) | internal spec (the wiki shows a single byte; identical for empty names) |
+
+## Base colour of a section
+
+Section texture; else stage 0 of its material; else white.  (internal spec: model texturing.
+**Replaces** the earlier pyarma heuristic "first `_co`/`_ca` stage texture".)
+
+Texture names ending in `.tga`/`.png` resolve to the `.paa` of the same name (first observed on
+MLOD road parts under `P:\DZ`, rule confirmed by the internal spec).  Colour and macro maps are
+sampled as sRGB; masks, normal, detail, specular and ambient maps as linear data, decided by the
+file name's last `_suffix` (internal spec; before that everything was sampled as sRGB, which
+skewed mask values).
+
+Procedural textures `#(argb,w,h,mips)color(r,g,b,a,tag)` become a 1x1 texture.  Other formats
+(`rgb`, `ai`, `a`, `i`) are accepted; other functions (`fresnel`, ...) are ignored (white).
 
 ## Multi-material (pixel shader "Multi")
 
 | Fact | Source |
 |---|---|
-| Stages 0-3 colour maps, 4 mask, 5-8 detail/specular, 9 macro map, 10 ambient, 11-14 normal maps; the model face has no texture | wiki `Multimaterial` |
-| The mask's RGB "determine the mixing of the layers"; macro map and ambient map use the mask's coordinates; the macro map is a lerp with the base | wiki `Multimaterial` |
-| Which mask colour selects which layer: black = stage 0, red = 1, green = 2, blue = 3 | **observed**: on `house_1w01.p3d` the roof vertices sample the mask at mean (0.22, 0.03, 0.73) and stage 3 is the roof sheet texture; on `a_castle_bastion.p3d` the top sampled blue too. Black = stage 0 follows from the wall base. |
-| Blend formula | **assumed**: `mix(mix(mix(c0, c1, r), c2, g), c3, b)`, then `mix(c, macro.rgb, macro.a)`.  The wiki does not give the formula. |
+| Stages 0-3 colour layers, 4 mask, 5-8 detail/specular, 9 macro map, 10 ambient, 11-14 normal maps | wiki `Multimaterial` |
+| Mask red/green/blue blend towards layers 1/2/3 over layer 0 | first **observed** (roof of house_1w01 samples blue and stage 3 is the roof sheet); confirmed by the internal spec |
+| Blend: successive lerp in R, G, B order; only layer 0 is multiplied by the max colour (`MAXC` tag) of its texture | internal spec (**replaces** the assumed plain lerp) |
+| Coordinates are fixed per slot: layer k uses texgen k, mask and macro map use texgen 4; each texgen picks its own UV set | internal spec (**replaces** "the texgen index stored with the stage"; identical on the DayZ files seen) |
+| Macro map re-tints: `factor = macro.rgb / average layered colour`, clamped to 0..2, applied with weight `macro.a` | internal spec (**replaces** the assumed `mix(colour, macro.rgb, macro.a)`).  pyarma takes the average colour of each layer from its `AVGC` tag |
 
-## Other shaders
+Not implemented: detail, specular, ambient and normal maps (the renderer is diffuse only).
 
-The section's own texture is the colour map.  When a section has no texture, pyarma takes the
-first `_co`/`_ca` stage texture of its material (heuristic).  Procedural textures
-`#(argb,w,h,mips)color(r,g,b,a,type)` become a 1x1 texture of that colour (syntax observed in
-embedded stages; documented on the wiki's procedural textures page).
+## Hidden sections
 
-Detail, macro (outside Multi), ambient, specular and normal maps are ignored: the renderer is
-diffuse only.
-
-## Sections that are not drawn
-
-A section with neither texture nor material in a LOD that has proxies is the set of proxy
-placeholder triangles (observed: `house_1w01.p3d` LOD 1 has 19 proxies and exactly one such
-section of 19 triangles).  It is dropped.
+Sections whose flags contain 0x400000 (hidden face) or 0x10000000 (hidden proxy face) are not
+drawn (internal spec; **replaces** the guess "no texture and no material in a LOD with proxies").
+Example: section 0 of `house_1w01.p3d` LOD 0 has flags 0x10002000 and 19 triangles = 19 proxies.
 
 ## Alpha
 
-pyarma rule, not a format fact:
+| Rule | Source |
+|---|---|
+| Binarized models: section flag 0x100 = alpha blended, 0x200 = alpha tested, neither = opaque (texture alpha ignored) | internal spec (**replaces** deciding from the texture format) |
+| MLOD: from the face texture's PAA `FLAG` tag (bit 0 blend, bit 1 test); a procedural colour blends when a < 1 | internal spec |
+| Shaders NormalDXTA, the "Through" family and the Tree family force alpha test; material flags AlphaTest32/64/128 turn blend into test | internal spec |
+| Section flags 0x4000 / 0x8000 clamp U / V | internal spec |
+| Material flag NoZWrite: no depth write (drawn in the blended pass) | internal spec |
 
-* foliage shaders (Tree, TreeAdv, TreeAdvTrunk, Grass, the "Through" family): alpha is a cut-out
-  with a low threshold (0.16).  Observed: in `b_amygdalusn1s_ep1_1_can.paa` leaf texels have
-  alpha 50..128 of 255, so the usual 0.5 threshold removes the foliage;
-* other sections whose texture has an alpha channel (DXT2-5 or the PAA `FLAG` tag): texels with
-  alpha >= 0.4 are drawn opaque, the rest is alpha-blended in a second pass without depth
-  writes (glass, wire fences);
-* everything else is opaque.
+Deliberate deviations (pyarma choices, not format facts):
+
+* the alpha test threshold is 0.5, **except** tree/bush shaders, which use 0.16.  Observed: leaf
+  texels of `b_amygdalusn1s_ep1_1_can.paa` have alpha 50..128 of 255, and a 0.5 cut-out removes
+  most of the foliage without the engine's alpha-to-coverage;
+* blended sections are drawn after all opaque geometry in batch order, not strictly back to
+  front or in file order; AddBlend is drawn as normal blending.
 
 ## Verification
 
-`tests/test_material.py`: section records of `house_1w01.p3d` equal the model's section list;
-the mask selects layer 3 on the roof; a top-down render's roof patch has the chromaticity of
-`roof_grey_old_wave_01_co.paa` rather than the brick or plank maps.
+`tests/test_material.py`: rvmat parsing with inheritance and both styles; section records of
+`house_1w01.p3d` equal the model's section list and flags; embedded material = loose rvmat; the
+mask selects layer 3 on the roof; a top-down render's roof patch has the chromaticity of the roof
+sheet texture; cached and freshly built section records are identical.

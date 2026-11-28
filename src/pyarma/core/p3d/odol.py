@@ -192,29 +192,32 @@ def _read_material(r: BinaryReader, ctx: OdolContext) -> dict:
     for _ in range(n_texgen):   # ulong uvSource + float[12] (rows aside, up, dir, pos)
         src = r.u32()
         texgens.append({"uv_source": src, "matrix": [float(x) for x in r.array("<f4", 12)]})
-    if mtype >= 10:
-        stage_recs.append(_read_stage(r, mtype))   # the trailing "TI" stage
+    thermal = _read_stage(r, mtype)[0] if mtype >= 10 else ""   # the thermal stage is not a numbered stage
     return {"name": name, "type": mtype, "pixel_shader": pixel_shader, "vertex_shader": vertex_shader,
             "surface": surface, "render_flags": render_flags, "stages": [t for t, _ in stage_recs],
-            "stage_texgen": [g for _, g in stage_recs], "texgens": texgens}
+            "stage_texgen": [g for _, g in stage_recs], "texgens": texgens, "thermal_stage": thermal}
 
 
-def _read_section(r: BinaryReader, ctx: OdolContext) -> dict:
+def _read_section(r: BinaryReader, ctx: OdolContext, n_materials: int = 1 << 30) -> dict:
     face_lo, face_hi = r.u32(), r.u32()
     mat_lo, mat_hi = r.u32(), r.u32()
     r.u32()                      # common point user value
     tex = r.i16()
     flags = r.u32()
     mat = r.i32()
-    if mat == -1:
-        r.u8()
+    mat_name = ""
+    if not 0 <= mat < n_materials:
+        # an index outside the LOD's material list is followed by a material *name*
+        # (normally empty: one zero byte)
+        mat_name = r.asciiz()
+        mat = -1
     if ctx.version >= 36:
         n = r.u32()
         if n > 16:
             raise P3dError(f"implausible section stage count {n} at {r.pos - 4}")
         r.skip(4 * n)            # area-over-texel values per stage
     return {"face_lo": face_lo, "face_hi": face_hi, "texture": tex, "material": mat, "flags": flags,
-            "mat_lo": mat_lo, "mat_hi": mat_hi}
+            "mat_lo": mat_lo, "mat_hi": mat_hi, "material_name": mat_name}
 
 
 def _decode_normals(packed: np.ndarray) -> np.ndarray:
@@ -325,7 +328,7 @@ def _read_lod(buf: bytes, start: int, end: int, ctx: OdolContext, resolution: fl
     r.seek(pos)
     indices = np.asarray(tris, dtype=np.uint32).reshape(-1, 3)
     # ---- sections -----------------------------------------------------------
-    raw_sections = [_read_section(r, ctx) for _ in range(_count(r, 65536, "section"))]
+    raw_sections = [_read_section(r, ctx, len(materials)) for _ in range(_count(r, 65536, "section"))]
     sections = []
     for s in raw_sections:
         lo = int(np.searchsorted(face_offsets, s["face_lo"]))
@@ -333,7 +336,7 @@ def _read_lod(buf: bytes, start: int, end: int, ctx: OdolContext, resolution: fl
         lo, hi = min(lo, n_faces), min(hi, n_faces)
         t0, t1 = int(face_first_tri[lo]), int(face_first_tri[hi])
         tex = textures[s["texture"]] if 0 <= s["texture"] < len(textures) else ""
-        mat = materials[s["material"]]["name"] if 0 <= s["material"] < len(materials) else ""
+        mat = materials[s["material"]]["name"] if 0 <= s["material"] < len(materials) else s["material_name"]
         sections.append(Section(tex, mat, t0, max(0, t1 - t0), s["flags"]))
     # ---- named selections -----------------------------------------------------
     selections: dict[str, np.ndarray] = {}

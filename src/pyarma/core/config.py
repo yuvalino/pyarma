@@ -26,6 +26,7 @@ class ConfigClass(dict):
         super().__init__()
         self.name = name
         self.parent = parent
+        self.outer = None           # enclosing class (None for the file root)
         self.externs: list[str] = []
         self.deletes: list[str] = []
         self._keys: dict[str, str] = {}
@@ -47,6 +48,35 @@ class ConfigClass(dict):
     def get(self, key, default=None):
         k = self._keys.get(key.lower())
         return default if k is None else super().__getitem__(k)
+
+    def base(self):
+        """The class this one inherits from: looked up by name in the enclosing scopes."""
+        if not self.parent:
+            return None
+        scope = self.outer
+        while scope is not None:
+            # the enclosing class, then what the enclosing class inherits
+            holder = scope
+            for _ in range(32):
+                if holder is None:
+                    break
+                cand = holder.get(self.parent)
+                if isinstance(cand, ConfigClass) and cand is not self:
+                    return cand
+                holder = holder.base()
+            scope = scope.outer
+        return None
+
+    def lookup(self, key, default=None):
+        """Like ``get`` but also searches inherited classes (``class A : B``)."""
+        cur = self
+        for _ in range(32):
+            if cur is None:
+                break
+            if key in cur:
+                return cur[key]
+            cur = cur.base()
+        return default
 
     def classes(self):
         """Iterate over (name, ConfigClass) children."""
@@ -312,6 +342,7 @@ class _TextParser:
                 if c == "{":
                     self.i += 1
                     child = ConfigClass(cname, parent)
+                    child.outer = cls
                     self.body(child)
                     cls[cname] = child
                     if self.peek() == ";":
@@ -438,7 +469,9 @@ def _rap_class(r: BinaryReader, offset: int, name: str) -> ConfigClass:
         else:
             raise ConfigError(f"unknown rap entry type {et} at {r.pos - 1}")
     for cname, off in pending:
-        cls[cname] = _rap_class(r, off, cname)
+        child = _rap_class(r, off, cname)
+        child.outer = cls
+        cls[cname] = child
     return cls
 
 

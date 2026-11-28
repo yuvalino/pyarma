@@ -1,36 +1,68 @@
 """Materials: one description for ODOL-embedded materials and .rvmat files.
 
-A :class:`Material` answers what a renderer needs for a model section: which
-shader family it uses, the stage textures, and the UV source/transform of
-every stage.  See docs/formats/material.md.
+A :class:`Material` answers what a renderer needs for a model section: the
+shader, the numbered stage textures, the list of UV generators ("texgens")
+and which alpha behaviour the material forces.  See docs/formats/material.md.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 
 __all__ = ["Material", "TexGen", "from_odol", "from_config", "load_rvmat", "PIXEL_SHADERS",
-           "FOLIAGE_SHADERS", "MULTI"]
+           "ALPHA_TEST_SHADERS", "MULTI", "RENDER_FLAGS", "texture_is_srgb", "UV_SOURCES"]
 
-#: Pixel shader ids as stored in ODOL materials (public wiki table) -> rvmat ``PixelShaderID`` names.
+#: Pixel shader ids as stored in embedded materials -> rvmat ``PixelShaderID`` names.
 PIXEL_SHADERS = {
-    0: "Normal", 1: "NormalDXTA", 2: "NormalMap", 3: "NormalMapThrough", 4: "NormalMapSpecularDIMap",
-    5: "NormalMapDiffuse", 6: "Detail", 8: "Water", 10: "White", 12: "AlphaShadow", 13: "AlphaNoShadow",
-    15: "DetailMacroAS", 18: "NormalMapSpecularMap", 19: "NormalMapDetailSpecularMap",
+    0: "Normal", 1: "NormalDXTA", 2: "NormalMap", 3: "NormalMapThrough", 4: "NormalMapGrass",
+    5: "NormalMapDiffuse", 6: "Detail", 7: "Interpolation", 8: "Water", 9: "WaterSimple", 10: "White",
+    11: "WhiteAlpha", 12: "AlphaShadow", 13: "AlphaNoShadow", 15: "DetailMacroAS", 16: "NormalMapMacroAS",
+    17: "NormalMapDiffuseMacroAS", 18: "NormalMapSpecularMap", 19: "NormalMapDetailSpecularMap",
     20: "NormalMapMacroASSpecularMap", 21: "NormalMapDetailMacroASSpecularMap",
     22: "NormalMapSpecularDIMap", 23: "NormalMapDetailSpecularDIMap", 24: "NormalMapMacroASSpecularDIMap",
-    25: "NormalMapDetailMacroASSpecularDIMap", 56: "Glass", 58: "NormalMapSpecularThrough", 59: "Grass",
-    60: "NormalMapThroughSimple", 102: "Super", 103: "Multi", 107: "Tree", 110: "Skin", 111: "CalmWater",
-    114: "TreeAdv", 116: "TreeAdvTrunk",
+    25: "NormalMapDetailMacroASSpecularDIMap", 56: "Glass", 57: "NonTL", 58: "NormalMapSpecularThrough",
+    59: "Grass", 60: "NormalMapThroughSimple", 61: "NormalMapSpecularThroughSimple", 62: "Road", 63: "Shore",
+    64: "ShoreWet", 65: "Road2Pass", 66: "ShoreFoam", 67: "NonTLFlare", 68: "NormalMapThroughLowEnd",
+    98: "Sprite", 99: "SpriteSimple", 100: "Cloud", 101: "Horizon", 102: "Super", 103: "Multi",
+    104: "TerrainX", 105: "TerrainSimpleX", 106: "TerrainGrassX", 107: "Tree", 108: "TreePRT",
+    109: "TreeSimple", 110: "Skin", 111: "CalmWater", 112: "TreeAToC", 113: "GrassAToC", 114: "TreeAdv",
+    115: "TreeAdvSimple", 116: "TreeAdvTrunk", 117: "TreeAdvTrunkSimple", 118: "TreeAdvAToC",
+    119: "TreeAdvSimpleAToC", 120: "TreeSN", 121: "SpriteExtTi", 122: "TerrainSNX", 127: "SuperExt",
+    128: "SuperAToC", 129: "NonTLHeatHaze",
 }
 _BY_NAME = {v.lower(): k for k, v in PIXEL_SHADERS.items()}
 MULTI = 103
-#: Shaders whose alpha is a cut-out (leaves, grass), never a blend.
-FOLIAGE_SHADERS = frozenset({3, 58, 59, 60, 107, 114, 116})
+#: Shaders that force a cut-out (alpha test) whatever the texture says.
+ALPHA_TEST_SHADERS = frozenset({1, 3, 58, 60, 61, 107, 108, 109, 114, 115, 116, 117, 120})
+#: Tree/bush shaders among them (the renderer uses a softer cut-out threshold for these).
+FOLIAGE_SHADERS = frozenset({107, 108, 109, 112, 114, 115, 116, 117, 118, 119, 120})
 
-#: ``uvSource`` values.  1 = first UV set ("tex"); 5 was observed on every multi-material mask
-#: stage whose rvmat says ``uvSource = "tex1"`` (second UV set).
+#: Material render flags, bit index -> name.
+RENDER_FLAGS = ["AlwaysInShadow", "NoZWrite", "LandShadow", "", "NoColorWrite", "NoAlphaWrite", "AddBlend",
+                "AlphaTest32", "AlphaTest64", "AlphaTest128", "Road", "NoTIWrite"]
+_FLAG_BIT = {n.lower(): i for i, n in enumerate(RENDER_FLAGS) if n}
+
+UV_SOURCES = {"none": 0, "tex": 1, "texwateranim": 2, "pos": 3, "norm": 4, "tex1": 5, "worldpos": 6,
+              "worldnorm": 7, "texshoreanim": 8}
 UV_TEX, UV_TEX1 = 1, 5
-_UV_BY_NAME = {"none": 0, "tex": UV_TEX, "tex1": UV_TEX1}
+
+_LINEAR_SUFFIXES = ("_dt", "_detail", "_cdt", "_mco", "_no", "_non", "_nopx", "_noex", "_nohq", "_novhq",
+                    "_nofhq", "_nof", "_nofex", "_ns", "_nsex", "_nshq", "_normalmap", "_mask", "_as", "_sm",
+                    "_smdi", "_dtsmdi", "_sky", "_lco")
+_LINEAR_TAGS = tuple(s[1:] for s in _LINEAR_SUFFIXES)
+
+
+def texture_is_srgb(path: str) -> bool:
+    """Colour and macro maps are sRGB; masks, normal, detail, specular and AS maps are linear.
+
+    The type comes from the name's last ``_suffix`` (or the tag of a procedural colour).
+    """
+    low = path.lower().strip()
+    if low.startswith("#"):
+        tag = low.rsplit(")", 1)[0].rsplit(",", 1)[-1].strip()
+        return tag not in _LINEAR_TAGS
+    stem = low.rsplit(".", 1)[0]
+    i = stem.rfind("_")
+    return stem[i:] not in _LINEAR_SUFFIXES if i >= 0 else True
 
 
 @dataclass
@@ -44,14 +76,19 @@ class TexGen:
     def second_set(self) -> bool:
         return self.uv_source == UV_TEX1
 
+    def row(self) -> list:
+        return list(self.u) + list(self.v)
+
 
 @dataclass
 class Material:
     name: str = ""
     pixel_shader: int = 0
-    stages: list = field(default_factory=list)          # texture path per stage ("" = none)
-    texgens: list = field(default_factory=list)         # TexGen per stage (same length as stages)
+    stages: list = field(default_factory=list)          # numbered stages only: texture path ("" = none)
+    stage_texgen: list = field(default_factory=list)    # per stage: index into ``texgens``
+    texgens: list = field(default_factory=list)         # TexGen by index
     render_flags: int = 0
+    thermal_stage: str = ""
 
     @property
     def shader_name(self) -> str:
@@ -59,17 +96,34 @@ class Material:
 
     @property
     def is_multi(self) -> bool:
-        return self.pixel_shader == MULTI and len(self.stages) >= 5
+        return self.pixel_shader == MULTI
+
+    @property
+    def forces_alpha_test(self) -> bool:
+        return self.pixel_shader in ALPHA_TEST_SHADERS
 
     @property
     def is_foliage(self) -> bool:
         return self.pixel_shader in FOLIAGE_SHADERS
 
+    def flag(self, name: str) -> bool:
+        return bool(self.render_flags >> _FLAG_BIT[name.lower()] & 1)
+
+    @property
+    def alpha_test_flag(self) -> bool:
+        return bool(self.render_flags & 0x380)
+
     def stage(self, i: int) -> str:
         return self.stages[i] if 0 <= i < len(self.stages) else ""
 
-    def texgen(self, i: int) -> TexGen:
-        return self.texgens[i] if 0 <= i < len(self.texgens) else TexGen()
+    def slot(self, k: int) -> TexGen:
+        """Texgen number ``k`` (identity on the first UV set when it is not stored)."""
+        return self.texgens[k] if 0 <= k < len(self.texgens) else TexGen()
+
+    def texgen(self, stage: int) -> TexGen:
+        """The texgen a stage refers to through its stored index (default: its own number, max 7)."""
+        k = self.stage_texgen[stage] if 0 <= stage < len(self.stage_texgen) else min(stage, 7)
+        return self.slot(k)
 
 
 def _texgen_from_matrix(uv_source: int, m) -> TexGen:
@@ -80,50 +134,68 @@ def _texgen_from_matrix(uv_source: int, m) -> TexGen:
 def from_odol(info: dict) -> Material:
     """Build from the dict the ODOL reader stores in ``Lod.material_info``."""
     gens = [_texgen_from_matrix(g["uv_source"], g["matrix"]) for g in info.get("texgens", [])]
-    idx = info.get("stage_texgen", [])
     stages = list(info.get("stages", []))
-    texgens = [gens[idx[i]] if i < len(idx) and idx[i] < len(gens) else TexGen() for i in range(len(stages))]
-    return Material(info.get("name", ""), int(info.get("pixel_shader", 0)), stages, texgens,
-                    int(info.get("render_flags", 0)))
+    idx = list(info.get("stage_texgen", []))
+    idx += [min(i, 7) for i in range(len(idx), len(stages))]
+    return Material(info.get("name", ""), int(info.get("pixel_shader", 0)), stages, idx, gens,
+                    int(info.get("render_flags", 0)), info.get("thermal_stage", ""))
 
 
 def _cfg_texgen(cls) -> TexGen:
-    src = _UV_BY_NAME.get(str(cls.get("uvSource", "tex")).lower(), UV_TEX)
-    t = cls.get("uvTransform")
-    if t is None:
+    src = UV_SOURCES.get(str(cls.lookup("uvSource", "tex")).lower(), UV_TEX)
+    t = cls.lookup("uvTransform")
+    if t is None or not hasattr(t, "lookup"):
         return TexGen(src)
-    a = [float(x) for x in t.get("aside", [1, 0, 0])]
-    u = [float(x) for x in t.get("up", [0, 1, 0])]
-    p = [float(x) for x in t.get("pos", [0, 0, 0])]
+    a = [float(x) for x in t.lookup("aside", [1, 0, 0])]
+    u = [float(x) for x in t.lookup("up", [0, 1, 0])]
+    p = [float(x) for x in t.lookup("pos", [0, 0, 0])]
     return TexGen(src, (a[0], u[0], p[0]), (a[1], u[1], p[1]))
 
 
 def from_config(cfg, name: str = "") -> Material:
-    """Build from a parsed .rvmat (text or rapified)."""
+    """Build from a parsed .rvmat (text or rapified).  Class inheritance is honoured."""
     shader = str(cfg.get("PixelShaderID", "Normal"))
     ps = _BY_NAME.get(shader.lower(), 0)
-    gens = {}
+    classes = {k.lower(): v for k, v in cfg.classes()}
+    new_style = "texgen0" in classes
+    gens: dict[int, TexGen] = {}
     stages: dict[int, tuple] = {}
-    for key, cls in cfg.classes():
-        low = key.lower()
-        if low.startswith("texgen") and low[6:].isdigit():
-            gens[int(low[6:])] = _cfg_texgen(cls)
-    for key, cls in cfg.classes():
-        low = key.lower()
-        if low.startswith("stage") and low[5:].isdigit():
-            n = int(low[5:])
-            if "texGen" in cls and str(cls["texGen"]).strip().lstrip("-").isdigit():
-                tg = gens.get(int(cls["texGen"]), TexGen())
+    if new_style:
+        for key, cls in classes.items():
+            if key.startswith("texgen") and key[6:].isdigit():
+                gens[int(key[6:])] = _cfg_texgen(cls)
+    for key, cls in classes.items():
+        if key.startswith("stage") and key[5:].isdigit():
+            n = int(key[5:])
+            if new_style:
+                raw = str(cls.lookup("texGen", min(n, 7))).strip()
+                k = int(float(raw)) if raw.replace(".", "", 1).lstrip("-").isdigit() else min(n, 7)
             else:
-                tg = _cfg_texgen(cls)
-            stages[n] = (str(cls.get("texture", "")), tg)
-    count = max(stages) + 1 if stages else 0
-    return Material(name, ps, [stages.get(i, ("", TexGen()))[0] for i in range(count)],
-                    [stages.get(i, ("", TexGen()))[1] for i in range(count)])
+                k = min(n, 7)
+                gens[k] = _cfg_texgen(cls)
+            stages[n] = (str(cls.lookup("texture", "")), max(0, min(k, 7)))
+    textured = [n for n, (t, _) in stages.items() if t]
+    count = max(textured) + 1 if textured else 0
+    ngen = max(gens) + 1 if gens else 0
+    flags = 0
+    for f in cfg.get("renderFlags", []) or []:
+        bit = _FLAG_BIT.get(str(f).lower())
+        if bit is not None:
+            flags |= 1 << bit
+    ti = classes.get("stageti")
+    return Material(name, ps, [stages.get(i, ("", 0))[0] for i in range(count)],
+                    [stages.get(i, ("", min(i, 7)))[1] for i in range(count)],
+                    [gens.get(i, TexGen()) for i in range(ngen)], flags,
+                    str(ti.lookup("texture", "")) if ti is not None else "")
 
 
 def load_rvmat(path: str, fs) -> Material | None:
-    """Read an rvmat through a FileSystem; None if it does not exist or cannot be parsed."""
+    """Read an rvmat through a FileSystem; None if it does not exist or cannot be parsed.
+
+    Names starting with ``#`` refer to a class in the game config, not to a file.
+    """
+    if not path or path.startswith("#"):
+        return None
     try:
         return from_config(fs.read_config(path), path)
     except Exception:       # noqa: BLE001 - a missing/broken material must not stop a model load

@@ -57,11 +57,23 @@ prefix where 2n integers describe n contiguous ranges ending at EOF.  This found
 
 ### Verification
 
-* `tests/test_p3d.py` parses every LOD of sampled files from `P:\ca\structures` and
-  `P:\DZ\structures`; a scratch run over 1,638 Arma 2 files (v40-v50) and 2,753 DayZ files (v56)
-  parsed 31,937 LODs with zero failures.
-* `P:\Bandage.p3d` (v54) vs `P:\Bandage_mlod.p3d`: same vertex/triangle counts, bounding boxes,
-  UV ranges, normals (min dot > 0.97).
+* **Every** model on the data drive parses and passes `core.p3d.validate` (index ranges, sections
+  contiguous and covering all faces, non-zero normals of unit length, visual LODs inside the header
+  bounding box, selections in range, no unknown LOD type) - `tools/validate_models.py`:
+  * `P:\DZ`: 8,258 files (8,073 ODOL v56 + 185 MLOD), 53,722 LODs, 0 problems.  7,830 files have a
+    geometry LOD, 4,586 a memory LOD.  Data oddities reported as warnings, not errors: 3,222 LODs
+    contain some zero-length normals (stored as packed value 0), 2 LODs have extreme UV values.
+  * `P:\ca`: 4,912 files (ODOL v40/v48/v49/v50 + 3 MLOD), 41,856 LODs, 0 problems.
+* MLOD cross-check (`tools/compare_mlod_pairs.py`): for the 13 models that exist as ODOL and as an
+  editable MLOD copy in `P:\` (5 x v53, 8 x v54), all 54 visual LODs have identical triangle
+  counts, bounding boxes, UV ranges, orientation and texture sets.  For 8 of those models the
+  current **v56** build under `P:\DZ` was compared with the same MLOD: all 40 visual LODs match
+  (one model, m14, has a different bounding box, i.e. a newer build of the mesh).
+* Render check (`tools/render_models.py`): every 30th model of `P:\DZ` (276) - 274 draw visible
+  geometry, 2 have no visual LOD.
+* Observed while validating: the sub-skeleton bone map is stored raw even when it is 1024+ bytes
+  (`P:\ca\characters2\civil\woman\valentinavictim\valentinavictim.p3d`, the only file with
+  such a large map), although the wiki calls it "potentially compressed".
 
 ### Not implemented
 

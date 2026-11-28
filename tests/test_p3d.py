@@ -209,7 +209,8 @@ def test_odol_synthetic(version):
     np.testing.assert_allclose(lod.uvs.max(0), [2, 4], atol=1e-3)
     assert lod.textures == ["a\\tex_co.paa"]
     assert lod.materials == ["a\\mat.rvmat"]
-    assert lod.material_info[0]["stages"] == ["", "a\\multi_co.paa", ""]
+    assert lod.material_info[0]["stages"] == ["", "a\\multi_co.paa"]
+    assert lod.material_info[0]["thermal_stage"] == "" and len(lod.material_info[0]["texgens"]) == 1
     s0, s1 = lod.sections
     assert (s0.texture, s0.material, s0.start) == ("a\\tex_co.paa", "a\\mat.rvmat", 0)
     assert (s1.texture, s1.material) == ("", "")

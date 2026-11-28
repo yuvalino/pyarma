@@ -81,21 +81,12 @@ class Lod:
     point_count: int = 0                         # points in the file before vertex splitting
 
     def diffuse_texture(self, section: "Section") -> str:
-        """Best guess of the colour texture of a section.
-
-        The face texture if there is one, else the first ``_co``/``_ca`` stage
-        texture of the embedded material (multi-materials carry their colour
-        maps in the stages).
-        """
+        """Base colour texture of a section: its own texture, else stage 0 of its material, else ""."""
         if section.texture:
             return section.texture
         for m in self.material_info:
             if m["name"] == section.material:
-                for t in m["stages"]:
-                    low = t.lower()
-                    if low.endswith(("_co.paa", "_ca.paa", "_co.tga", "_ca.tga", "_co.png", "_ca.png")):
-                        return t
-                break
+                return m["stages"][0] if m["stages"] else ""
         return ""
 
     @property
