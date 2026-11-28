@@ -91,6 +91,12 @@ class Paa:
     palette: bytes = b""
     _buf: bytes = field(repr=False, default=b"")
 
+    @classmethod
+    def open(cls, path, fs=None) -> "Paa":
+        """Open a texture by OS path, or by game path through a FileSystem."""
+        from .vfs import open_texture
+        return open_texture(path, fs)
+
     @property
     def format_name(self) -> str:
         return FORMAT_NAMES.get(self.format, hex(self.format))

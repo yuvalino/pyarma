@@ -163,6 +163,12 @@ class Model:
     info: dict = field(default_factory=dict)
     source: str = ""
 
+    @classmethod
+    def open(cls, path, fs=None) -> "Model":
+        """Open a model by OS path, or by game path through a FileSystem."""
+        from ..vfs import open_model
+        return open_model(path, fs)
+
     def lod_indices(self, kind: str = "visual") -> list[int]:
         return [i for i, r in enumerate(self.resolutions) if lod_kind(r) == kind]
 

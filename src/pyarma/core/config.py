@@ -125,9 +125,18 @@ def _strip_comments(text: str) -> str:
     return "".join(out)
 
 
-def _preprocess(text: str) -> str:
-    """Drop preprocessor lines; apply simple object-like ``#define``s."""
-    defines: dict[str, str] = {}
+_INCLUDE_RE = re.compile(r'''#\s*include\s*[<"]([^">]+)[">]''')
+
+
+def _preprocess(text: str, fs=None, base: str = "", depth: int = 0, defines=None) -> str:
+    """Drop preprocessor lines; apply simple object-like ``#define``s.
+
+    ``#include`` is followed when a file system is given: a path with a
+    leading backslash is a game path, anything else is relative to ``base``.
+    """
+    top = defines is None
+    if top:
+        defines = {}
     lines = []
     pending = ""
     for line in text.splitlines():
@@ -143,11 +152,24 @@ def _preprocess(text: str) -> str:
             m = re.match(r"#\s*define\s+([A-Za-z_]\w*)(\(.*?\))?\s*(.*)$", stripped)
             if m and not m.group(2):
                 defines[m.group(1)] = m.group(3).strip()
+            inc = _INCLUDE_RE.match(stripped)
+            if inc and fs is not None and depth < 16:
+                target = inc.group(1).replace("/", "\\")
+                if not target.startswith("\\") and base:
+                    target = base.replace("/", "\\").rpartition("\\")[0] + "\\" + target
+                try:
+                    raw = fs.read(target)
+                except (FileNotFoundError, OSError):
+                    raw = None
+                if raw is not None and not is_rap(raw):
+                    sub = _strip_comments(_decode(raw))
+                    lines.append(_preprocess(sub, fs, target, depth + 1, defines))
+                    continue
             lines.append("")
             continue
         lines.append(line)
     text = "\n".join(lines)
-    if defines:
+    if defines and top:
         pat = re.compile(r"\b(" + "|".join(re.escape(k) for k in sorted(defines, key=len, reverse=True)) + r")\b")
         for _ in range(8):
             new = _replace_outside_strings(text, pat, defines)
@@ -165,8 +187,8 @@ def _replace_outside_strings(text: str, pat, defines) -> str:
 
 
 class _TextParser:
-    def __init__(self, text: str):
-        self.s = _preprocess(_strip_comments(text))
+    def __init__(self, text: str, fs=None, base: str = ""):
+        self.s = _preprocess(_strip_comments(text), fs, base)
         self.i = 0
         self.n = len(self.s)
 
@@ -339,8 +361,17 @@ class _TextParser:
                 self.i += 1
 
 
-def parse_text(text: str) -> ConfigClass:
-    return _TextParser(text).body(ConfigClass(), top=True)
+def parse_text(text: str, fs=None, base: str = "") -> ConfigClass:
+    return _TextParser(text, fs, base).body(ConfigClass(), top=True)
+
+
+def _decode(data: bytes) -> str:
+    for enc in ("utf-8-sig", "cp1252"):
+        try:
+            return data.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    return data.decode("latin-1")
 
 
 # --------------------------------------------------------------------------
@@ -421,18 +452,17 @@ def parse_rap(data: bytes) -> ConfigClass:
     return _rap_class(r, 16, "")
 
 
-def parse(data) -> ConfigClass:
-    """Parse bytes or str, auto-detecting rapified input."""
+def parse(data, fs=None, base: str = "") -> ConfigClass:
+    """Parse bytes or str, auto-detecting rapified input.
+
+    ``fs``/``base`` (a :class:`~pyarma.core.vfs.FileSystem` and the path of this
+    file inside it) enable ``#include`` resolution for text configs.
+    """
     if isinstance(data, str):
-        return parse_text(data)
+        return parse_text(data, fs, base)
     if is_rap(data):
         return parse_rap(data)
-    for enc in ("utf-8-sig", "cp1252"):
-        try:
-            return parse_text(data.decode(enc))
-        except UnicodeDecodeError:
-            continue
-    return parse_text(data.decode("latin-1"))
+    return parse_text(_decode(data), fs, base)
 
 
 def load(path) -> ConfigClass:

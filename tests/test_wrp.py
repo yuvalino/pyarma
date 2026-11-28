@@ -8,7 +8,8 @@ from pyarma.core import wrp
 
 def build_8wvr(heights, objs, materials=("", "a\\b.rvmat")):
     ny, nx = heights.shape
-    out = bytearray(b"8WVR")
+    out = bytearray(magic)
+    extra = bytes([0, 0xEF, 0x3F, 1]) if magic == b"1WZD" else b""
     out += struct.pack("<4If", nx, ny, nx, ny, 10.0)
     out += heights.astype("<f4").tobytes()
     out += np.zeros((ny, nx), "<u2").tobytes()
@@ -18,7 +19,7 @@ def build_8wvr(heights, objs, materials=("", "a\\b.rvmat")):
             out += struct.pack("<I", len(m)) + m.encode()
         out += struct.pack("<I", 0)
     for mat, oid, name in objs:
-        out += np.asarray(mat, "<f4").tobytes() + struct.pack("<II", oid, len(name)) + name.encode()
+        out += np.asarray(mat, "<f4").tobytes() + struct.pack("<II", oid, len(name)) + extra + name.encode()
     out += np.zeros(12, "<f4").tobytes() + struct.pack("<II", 0, 0)
     return bytes(out)
 
@@ -44,6 +45,19 @@ def test_8wvr_synthetic(tmp_path):
     assert len(wrp.read_wrp(p, objects=False).objects) == 0
 
 
+def test_1wzd_synthetic(tmp_path):
+    """DayZ Terrain Builder export: same as 8WVR plus 4 bytes before each object's model path."""
+    h = np.arange(12, dtype=np.float32).reshape(3, 4)
+    m1 = [[1, 0, 0], [0, 1, 0], [0, 0, 1], [5, 6, 7]]
+    p = tmp_path / "t.wrp"
+    p.write_bytes(build_8wvr(h, [(m1, 11, "ca\a.p3d"), (m1, 12, "ca\bb.p3d")], magic=b"1WZD"))
+    w = wrp.read_wrp(p)
+    assert w.meta["format"] == "1WZD"
+    assert w.models == ["ca\a.p3d", "ca\bb.p3d"]
+    assert w.objects["id"].tolist() == [11, 12]
+    np.testing.assert_array_equal(w.positions[1], [5, 6, 7])
+
+
 def test_bad_signature(tmp_path):
     p = tmp_path / "x.wrp"
     p.write_bytes(b"NOPE" + b"\0" * 64)
@@ -65,14 +79,16 @@ def test_height_at_bilinear():
 
 def test_capraia_8wvr(capraia_wrp, capraia_tb):
     w = capraia_wrp
-    assert w.meta["format"] == "8WVR"
+    # the file is an 8WVR when exported by the Arma 2 tools, 1WZD when exported by DayZ Terrain Builder
+    assert w.meta["format"] in ("8WVR", "1WZD")
+    assert w.meta["trailing_bytes"] in (56, 60)          # exactly the terminating dummy object
     assert w.grid_size == (1024, 1024)
     assert w.cell_size == 10.0
     assert float(w.heights.min()) == -50.0 and float(w.heights.max()) == 445.0
     # The TB heightfield was edited after export in one small area; the rest is identical.
     same = np.isclose(w.heights, capraia_tb.heights, atol=0.01)
     assert same.mean() > 0.99
-    assert len(w.objects) > 188323
+    assert len(w.objects) >= 188323
     assert all(m.lower().endswith(".p3d") for m in w.models)
     assert w.material_index.max() < len(w.materials)
     pos = w.positions

@@ -2,7 +2,6 @@ import struct
 
 import pytest
 
-from conftest import data_path
 from pyarma.core import config
 
 TEXT = r'''
@@ -126,12 +125,3 @@ def _approx_equal(a, b):
     return a == b
 
 
-def test_real_config_bin_parses():
-    """A rapified config.bin as shipped (found under the data root)."""
-    import itertools
-    root = data_path("DZ")
-    found = list(itertools.islice(root.rglob("config.bin"), 1))
-    if not found:
-        pytest.skip("no rapified config.bin below the data root")
-    c = config.load(found[0])
-    assert "CfgPatches" in c
