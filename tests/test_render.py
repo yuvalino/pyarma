@@ -82,6 +82,32 @@ def test_satellite_bmp_and_mips(tmp_path, monkeypatch):
     assert sat.region(2, 0, 0, 2, 2).shape == (2, 2, 4)
 
 
+def test_cache_keys_include_bank_identity(tmp_path, monkeypatch):
+    """The same game path served by two different banks must not share a cache entry."""
+    from test_pbo_vfs import build_pbo
+    from pyarma.core.vfs import FileSystem
+    monkeypatch.setenv("PYARMA_CACHE_DIR", str(tmp_path / "cache"))
+    loose = tmp_path / "root" / "my" / "addon"
+    loose.mkdir(parents=True)
+    (loose / "m.p3d").write_bytes(b"loose")
+    pbo = tmp_path / "addon.pbo"
+    pbo.write_bytes(build_pbo({"m.p3d": (b"packed", False)}))
+    fs_dir, fs_pbo = FileSystem(), FileSystem()
+    fs_dir.mount_dir(tmp_path / "root")
+    fs_pbo.mount(pbo)
+    a = rcache.ModelStore(fs_dir)._cache_file("model", "my\\addon\\m.p3d")
+    b = rcache.ModelStore(fs_pbo)._cache_file("model", "my\\addon\\m.p3d")
+    assert a != b and a.parent == b.parent
+    assert rcache.ModelStore(fs_pbo)._cache_file("model", "MY/ADDON/M.P3D") == b     # same entry, same key
+    assert rcache.ModelStore(fs_pbo)._cache_file("model", "my\\addon\\other.p3d") is None
+    # rewriting the PBO (new size/mtime) invalidates the key
+    fs_pbo.close()
+    pbo.write_bytes(build_pbo({"m.p3d": (b"packed again", False)}))
+    fs2 = FileSystem([pbo])
+    assert rcache.ModelStore(fs2)._cache_file("model", "my\\addon\\m.p3d") != b
+    fs2.close()
+
+
 def test_shot_list_formats(tmp_path):
     from pyarma.render.shots import load_shot_list, sun_from_time
     j = tmp_path / "s.json"
