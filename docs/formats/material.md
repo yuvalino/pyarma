@@ -55,7 +55,7 @@ Source: **internal spec: foliage**, plus the data checks noted.
 
 | Fact | Source |
 |---|---|
-| The leaf / bark colour is the section texture; stage 2 is a colour-multiplier map whose alpha is ambient occlusion; stage 2 uses texgen 2, which in DayZ rvmats reads the second UV set | internal spec: foliage; observed: 252 of 262 sampled DayZ TreeAdv/TreeAdvTrunk materials store uvSource 5 (second set) for texgen 2 |
+| The leaf / bark colour is the section texture; stage 2 is a colour-multiplier map whose alpha is ambient occlusion; stage 2 uses texgen 2, which in DayZ rvmats reads the second UV set | internal spec: foliage; observed on the sections of all `P:\DZ\plants*` models: texgen 2 stores uvSource 5 (second set) for every material that carries `treeColorization` and for 348 of 408 TreeAdv/TreeAdvTrunk sections that do not |
 | Classic Tree family: albedo = texture x stage 2.  TreeAdv family: albedo = texture x stage 2 x 4.5947 (= 2^2.2) in linear space, so an sRGB mid-grey stage 2 is neutral | internal spec: foliage |
 | TreeAdv material colours (ambient, forced diffuse, emissive) are lighting parameters, not tints | internal spec: foliage.  pyarma never tinted with them and does not model them |
 | DayZ material version 20: the sixth colour slot holds the rvmat's `treeColorization[]`, and the 104-byte extension block starts with `plantWind[]` | internal spec: foliage; checked on `t_betulapendula_1f.p3d`: embedded (-0.08, -15, 2, 0) and (0.05, 0.1, 50.95, 5.5) equal the loose rvmat's arrays |
