@@ -58,8 +58,26 @@ def _code_stamp() -> str:
     return _CODE_STAMP
 
 
+_WORLD_STAMP = None
+
+
+def _world_code_stamp() -> str:
+    """Hash of the world readers, so cached worlds are rebuilt when their parsing changes."""
+    global _WORLD_STAMP
+    if _WORLD_STAMP is None:
+        h = hashlib.sha1()
+        core = Path(__file__).resolve().parent.parent / "core"
+        for name in ("tb.py", "wrp.py", "world.py", "spatial.py", "io.py"):
+            try:
+                h.update((core / name).read_bytes())
+            except OSError:
+                pass
+        _WORLD_STAMP = h.hexdigest()[:12]
+    return _WORLD_STAMP
+
+
 def _key(kind: str, stamp) -> str:
-    code = _code_stamp() if kind in ("model", "texture") else ""
+    code = _code_stamp() if kind in ("model", "texture") else _world_code_stamp() if kind == "world" else ""
     h = hashlib.sha1(repr((CACHE_VERSION, code, kind, stamp)).encode("utf-8")).hexdigest()
     return h[:24]
 

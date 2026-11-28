@@ -118,3 +118,31 @@ def test_capraia_wrp_objects_match_tb_export(capraia_wrp, capraia_tb):
         if np.allclose(w.objects["transform"][j, :3], p.objects["transform"][i, :3], atol=2e-3):
             hits += 1
     assert hits > 0.98 * len(idx)
+
+
+def test_height_at_uses_terrain_triangles():
+    """Each cell is two triangles split along (i+1, j)-(i, j+1); height is the triangle's plane."""
+    from pyarma.core.world import World
+    # one cell: y00 = 0, y10 = 0, y01 = 0, y11 = 12  (a single raised corner)
+    w = World(cell_size=10.0, heights=np.array([[0, 0], [0, 12]], dtype=np.float32))
+    assert w.height_at(2.0, 2.0) == 0.0                      # lower triangle is flat
+    assert w.height_at(5.0, 5.0) == 0.0                      # on the diagonal
+    assert w.height_at(7.5, 7.5) == pytest.approx(6.0)       # upper triangle: plane through 0, 0, 12
+    assert w.height_bilinear(5.0, 5.0) == pytest.approx(3.0)   # the bilinear blend disagrees
+    assert w.height_bilinear(7.5, 7.5) == pytest.approx(6.75)
+    dx, dz = w.slope_at(np.array([2.0, 8.0]), np.array([2.0, 8.0]))
+    np.testing.assert_allclose(dx, [0.0, 1.2])
+    np.testing.assert_allclose(dz, [0.0, 1.2])
+    # mesh consistency: the surface passes through every sample and is continuous across the diagonal
+    rng = np.random.default_rng(3)
+    big = World(cell_size=7.5, heights=rng.uniform(0, 50, (9, 9)).astype(np.float32))
+    jj, ii = np.mgrid[0:9, 0:9]
+    np.testing.assert_allclose(big.height_at(ii * 7.5, jj * 7.5), big.heights, atol=1e-4)
+    t = np.linspace(0.01, 0.99, 25)
+    np.testing.assert_allclose(big.height_at(7.5 * (2 + t) - 1e-6, 7.5 * (3 + 1 - t)),
+                               big.height_at(7.5 * (2 + t) + 1e-6, 7.5 * (3 + 1 - t)), atol=1e-3)
+    # decimated surface (what a renderer draws with step 4): planes through every 4th sample
+    np.testing.assert_allclose(big.height_at(ii[::4, ::4] * 7.5, jj[::4, ::4] * 7.5, step=4), big.heights[::4, ::4],
+                               atol=1e-4)
+    mid = big.height_at(15.0, 0.0, step=4)
+    assert mid == pytest.approx((big.heights[0, 0] + big.heights[0, 4]) / 2, abs=1e-4)

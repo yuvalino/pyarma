@@ -67,24 +67,53 @@ class World:
         """(N, 3) object positions (x, y, z)."""
         return self.objects["transform"][:, 3, :]
 
-    def height_at(self, x, z) -> np.ndarray:
-        """Bilinear terrain height at world coordinates (vectorised)."""
+    def _cell(self, x, z, step: int = 1):
+        """Corner heights and in-cell fractions for world coordinates, on a grid of ``step`` samples.
+
+        Outside the grid the nearest edge sample is used.  With ``step`` > 1 the grid is the
+        decimated one a renderer draws for distant terrain (samples at multiples of ``step``).
+        """
         h = self.heights
         ny, nx = h.shape
-        fx = np.clip(np.asarray(x, dtype=np.float64) / self.cell_size, 0, nx - 1)
-        fz = np.clip(np.asarray(z, dtype=np.float64) / self.cell_size, 0, ny - 1)
-        x0 = np.minimum(np.floor(fx).astype(np.int64), nx - 2) if nx > 1 else np.zeros_like(fx, dtype=np.int64)
-        z0 = np.minimum(np.floor(fz).astype(np.int64), ny - 2) if ny > 1 else np.zeros_like(fz, dtype=np.int64)
-        x1 = np.minimum(x0 + 1, nx - 1)
-        z1 = np.minimum(z0 + 1, ny - 1)
-        tx = fx - x0
-        tz = fz - z0
-        h00 = h[z0, x0]
-        h10 = h[z0, x1]
-        h01 = h[z1, x0]
-        h11 = h[z1, x1]
-        return (h00 * (1 - tx) * (1 - tz) + h10 * tx * (1 - tz)
-                + h01 * (1 - tx) * tz + h11 * tx * tz)
+        size = self.cell_size * step
+        fx = np.asarray(x, dtype=np.float64) / size
+        fz = np.asarray(z, dtype=np.float64) / size
+        max_i = max((nx - 1) // step, 1) if step > 1 else max(nx - 1, 1)
+        max_j = max((ny - 1) // step, 1) if step > 1 else max(ny - 1, 1)
+        if step > 1:
+            # a decimated grid covers the whole world: its last cell ends at the edge sample
+            max_i, max_j = -(-(nx - 1) // step), -(-(ny - 1) // step)
+        fx = np.clip(fx, 0.0, max_i)
+        fz = np.clip(fz, 0.0, max_j)
+        i0 = np.minimum(np.floor(fx).astype(np.int64), max(max_i - 1, 0))
+        j0 = np.minimum(np.floor(fz).astype(np.int64), max(max_j - 1, 0))
+        tx, tz = fx - i0, fz - j0
+        c0, c1 = np.minimum(i0 * step, nx - 1), np.minimum((i0 + 1) * step, nx - 1)
+        r0, r1 = np.minimum(j0 * step, ny - 1), np.minimum((j0 + 1) * step, ny - 1)
+        return h[r0, c0], h[r0, c1], h[r1, c0], h[r1, c1], tx, tz, size
+
+    def height_at(self, x, z, step: int = 1) -> np.ndarray:
+        """Terrain surface height at world coordinates (vectorised).
+
+        The surface is the engine's: every cell is two triangles split along the diagonal from
+        (i+1, j) to (i, j+1), and the height is the plane of the triangle under the point - not a
+        bilinear blend.
+        """
+        y00, y10, y01, y11, tx, tz, _ = self._cell(x, z, step)
+        lower = y00 + (y10 - y00) * tx + (y01 - y00) * tz
+        upper = y01 + y10 - y11 + (y11 - y01) * tx + (y11 - y10) * tz
+        return np.where(tx + tz <= 1.0, lower, upper)
+
+    def slope_at(self, x, z, step: int = 1):
+        """Surface slope ``(dy/dx, dy/dz)`` of the terrain triangle under each point."""
+        y00, y10, y01, y11, tx, tz, size = self._cell(x, z, step)
+        first = tx + tz <= 1.0
+        return (np.where(first, y10 - y00, y11 - y01) / size, np.where(first, y01 - y00, y11 - y10) / size)
+
+    def height_bilinear(self, x, z) -> np.ndarray:
+        """Bilinear blend of the four corner samples (not the engine surface; kept for comparison)."""
+        y00, y10, y01, y11, tx, tz, _ = self._cell(x, z, 1)
+        return y00 * (1 - tx) * (1 - tz) + y10 * tx * (1 - tz) + y01 * (1 - tx) * tz + y11 * tx * tz
 
     def model_name(self, index: int) -> str:
         return self.models[index]
