@@ -13,6 +13,8 @@ from .camera import Camera, aabbs_in_frustum, frustum_planes, spheres_in_frustum
 __all__ = ["Gpu", "Renderer", "RenderResult", "save_png", "section_textures"]
 
 CHUNK = 64                      # terrain cells per chunk side
+ROAD_DEPTH_BIAS = -48           # depth-bias units for merged roads (towards the camera)
+ROAD_MARGIN = 40.0              # metres around a chunk searched for road pieces that reach into it
 COLOR_FORMAT = "rgba8unorm-srgb"
 ID_FORMAT = "r32uint"
 DEPTH_FORMAT = "depth32float"
@@ -75,6 +77,18 @@ struct FOut {
     o.uv = v.uv;
     o.uv2 = v.uv2;
     o.id = 0u;
+    o.clip = g.view_proj * vec4<f32>(v.pos, 1.0);
+    return o;
+}
+
+// draped road mesh: world-space vertices; uv2.x carries the object id as raw bits
+@vertex fn vs_road(v: VIn) -> VOut {
+    var o: VOut;
+    o.world = v.pos;
+    o.normal = v.normal;
+    o.uv = v.uv;
+    o.uv2 = v.uv2;
+    o.id = bitcast<u32>(v.uv2.x);
     o.clip = g.view_proj * vec4<f32>(v.pos, 1.0);
     return o;
 }
@@ -327,6 +341,10 @@ class Gpu:
             "object_blend": dict(vs="vs_object", fs="fs_object_blend", instanced=True, blend=True,
                                  depth_write=False),
             "wire": dict(vs="vs_object", fs="fs_wire", instanced=True, topology="line-list"),
+            # merged roads: blended, no depth write, biased towards the camera
+            "road": dict(vs="vs_road", fs="fs_object_blend", instanced=False, blend=True, depth_write=False,
+                         depth_bias=ROAD_DEPTH_BIAS),
+            "road_solid": dict(vs="vs_road", fs="fs_object", instanced=False, depth_bias=ROAD_DEPTH_BIAS),
         }
         self._pipelines = {}
         self._samplers = {}
@@ -354,7 +372,8 @@ class Gpu:
             vertex={"module": self.shader, "entry_point": vs, "buffers": buffers},
             primitive={"topology": topology, "front_face": "ccw", "cull_mode": "none"},
             depth_stencil={"format": DEPTH_FORMAT, "depth_write_enabled": depth_write,
-                           "depth_compare": "less-equal", "depth_bias": depth_bias},
+                           "depth_compare": "less-equal", "depth_bias": depth_bias,
+                           "depth_bias_slope_scale": -1.0 if depth_bias < 0 else 0.0},
             multisample={"count": 1},
             fragment={"module": self.shader, "entry_point": fs,
                       "targets": [color, {"format": ID_FORMAT, "write_mask": wgpu.ColorWrite.ALL}]},
@@ -511,6 +530,9 @@ class Renderer:
         self._tex: dict = {}
         self._land_tex: dict = {}
         self._land = False
+        self._road_cache: dict = {}
+        self._road_models: dict = {}
+        self._road_mask = None
         #: apply the calibrated stand-in for DayZ's ``treeColorization`` (see docs/formats/material.md)
         self.colorize_foliage = colorize_foliage
         self._chunk_tex: dict = {}
@@ -549,6 +571,9 @@ class Renderer:
             pos = world.positions
             self._index = GridIndex(pos[:, 0], pos[:, 2], cell=128.0, bounds=(0.0, 0.0, sx, sz))
         self._land_tex.clear()
+        self._road_cache.clear()
+        self._road_models.clear()
+        self._road_mask = None
         self._land = bool(self.satellite is None and world.materials and world.material_index is not None)
         if "normals" not in world.meta:
             world.meta["normals"] = _cache.compute_normals(world.heights, world.cell_size)
@@ -594,11 +619,9 @@ class Renderer:
         return np.frombuffer(data, dtype=dtype).reshape(h, w, -1)
 
     # ---- terrain ----------------------------------------------------------------
-    def _terrain_draws(self, cam: Camera, planes, size, max_distance: float, stats: dict):
+    def _select_chunks(self, cam: Camera, planes, size, max_distance: float) -> list:
+        """Visible terrain chunks as ``(i, j, step, pixels per metre)``; ``step`` is the grid decimation."""
         world = self.world
-        h = world.heights
-        normals = world.meta["normals"]
-        ny, nx = h.shape
         cell = world.cell_size
         lo, hi = self._chunk_bounds
         cz, cx = lo.shape
@@ -613,12 +636,24 @@ class Renderer:
             vis &= d <= max_distance
         ids = np.flatnonzero(vis)
         ppm = cam.pixels_per_meter(np.maximum(d[ids], 1.0), size[1])
-        sat = self.satellite
-        verts, inds, draws = [], [], []
-        vbase = ibase = 0
+        out = []
         for k, cid in enumerate(ids):
             j, i = divmod(int(cid), cx)
             step = int(min(8, max(1, 2 ** math.floor(math.log2(max(1.0, 20.0 / (cell * ppm[k])))))))
+            out.append((i, j, step, float(ppm[k])))
+        return out
+
+    def _terrain_draws(self, chunks: list, stats: dict):
+        world = self.world
+        h = world.heights
+        normals = world.meta["normals"]
+        ny, nx = h.shape
+        cell = world.cell_size
+        cz, cx = self._chunk_bounds[0].shape
+        sat = self.satellite
+        verts, inds, draws = [], [], []
+        vbase = ibase = 0
+        for i, j, step, chunk_ppm in chunks:
             rows = np.minimum(np.arange(0, CHUNK + 1, step) + j * CHUNK, ny - 1)
             cols = np.minimum(np.arange(0, CHUNK + 1, step) + i * CHUNK, nx - 1)
             n = rows.size
@@ -629,7 +664,7 @@ class Renderer:
             tex_px = 0
             land_uv = None
             if sat is not None:
-                group, tex_px = self._chunk_texture(sat, i, j, cx, cz, ppm[k])
+                group, tex_px = self._chunk_texture(sat, i, j, cx, cz, chunk_ppm)
             elif self._land:
                 group, land_uv = self._land_texture(i, j)
             if tex_px:
@@ -727,6 +762,86 @@ class Renderer:
                 self._land_tex.clear()
             self._land_tex[key] = hit
         return hit
+
+    # ---- merged roads -----------------------------------------------------------
+    def _is_road_model(self, model_index: int) -> bool:
+        hit = self._road_models.get(model_index)
+        if hit is None:
+            from .roads import is_merged_road
+            hit = self._road_models[model_index] = bool(
+                is_merged_road(self.store.model_info(self.world.models[model_index])))
+        return hit
+
+    def road_mask(self) -> np.ndarray:
+        """Boolean array over ``world.objects``: True for merged roads (class road, no geometry)."""
+        if self._road_mask is None:
+            world = self.world
+            per_model = np.array([self._is_road_model(i) for i in range(len(world.models))], dtype=bool)
+            if per_model.size == 0:
+                self._road_mask = np.zeros(len(world.objects), dtype=bool)
+            else:
+                self._road_mask = per_model[np.asarray(world.objects["model"])]
+        return self._road_mask
+
+    def _road_pieces(self, i: int, j: int):
+        """Road pieces that may reach into chunk (i, j): world-space LOD 0 of each, in object order."""
+        world = self.world
+        span = CHUNK * world.cell_size
+        rect = (i * span, j * span, (i + 1) * span, (j + 1) * span)
+        cand = self._index.query_box(rect[0] - ROAD_MARGIN, rect[1] - ROAD_MARGIN, rect[2] + ROAD_MARGIN,
+                                     rect[3] + ROAD_MARGIN)
+        pieces = []
+        if cand.size == 0:
+            return rect, pieces
+        midx = np.asarray(world.objects["model"][cand])
+        for obj, m in zip(cand.tolist(), midx.tolist()):
+            if not self._is_road_model(int(m)):
+                continue
+            gm = self.store.model(world.models[int(m)])
+            if not gm.lods:
+                continue
+            lod = gm.lods[0]
+            tr = np.asarray(world.objects["transform"][obj], dtype=np.float64)
+            rot = tr[:3].T                                   # columns aside, up, dir
+            v = np.array(lod.vertices, dtype=np.float64)
+            v[:, :3] = (v[:, :3] - np.asarray(gm.center, np.float64)) @ rot.T + tr[3]
+            v[:, 3:6] = v[:, 3:6] @ rot.T
+            tris = np.asarray(lod.indices).reshape(-1, 3)
+            sections = [(sec["texture"], sec["start"] // 3, sec["count"] // 3) for sec in lod.sections]
+            pieces.append((obj, v, tris, sections))
+        return rect, pieces
+
+    def _road_draws(self, chunks: list, stats: dict):
+        """GPU buffers of the draped road mesh of every visible chunk (built once per chunk and step)."""
+        from .roads import drape_roads
+        out = []
+        tris = 0
+        for i, j, step, _ppm in chunks:
+            key = (i, j, step)
+            hit = self._road_cache.get(key, 0)
+            if hit == 0:
+                hit = None
+                rect, pieces = self._road_pieces(i, j)
+                if pieces:
+                    vertices, by_tex = drape_roads(self.world, pieces, step, rect)
+                    if vertices.shape[0]:
+                        idx, draws, first = [], [], 0
+                        for tex, t in by_tex.items():
+                            idx.append(t.reshape(-1))
+                            draws.append((tex, first, int(t.size)))
+                            first += int(t.size)
+                        hit = {"vb": self.gpu.buffer(vertices, "vertex"),
+                               "ib": self.gpu.buffer(np.concatenate(idx), "index"), "draws": draws,
+                               "triangles": first // 3}
+                if len(self._road_cache) > 2048:
+                    self._road_cache.clear()
+                self._road_cache[key] = hit
+            if hit is not None:
+                out.append(hit)
+                tris += hit["triangles"]
+        stats["road_chunks"] = len(out)
+        stats["road_triangles"] = tris
+        return out
 
     def _water(self, cam: Camera):
         sx, sz = self.world.size
@@ -899,6 +1014,15 @@ class Renderer:
             self.store.prewarm(model_paths=[world.models[int(m)] for m in used
                                             if world.models[int(m)].lower() not in self.store.models])
         models = {int(m): self._model_for(int(m)) for m in used}
+        # merged roads are part of the terrain (see _road_draws), never ordinary objects
+        road_models = [int(m) for m in used if self._is_road_model(int(m))]
+        if road_models:
+            keep = ~np.isin(midx, road_models)
+            cand, tr, pos, midx, dist = cand[keep], tr[keep], pos[keep], midx[keep], dist[keep]
+            if cand.size == 0:
+                return None
+            used = np.unique(midx)
+            models = {int(m): models[int(m)] for m in used}
         radius = np.zeros(int(used.max()) + 1)
         nlods = np.ones(int(used.max()) + 1, dtype=np.int64)
         for m, gm in models.items():
@@ -990,13 +1114,16 @@ class Renderer:
         timings: dict = {}
         self._write_globals(camera, sun, ambient, fog, textures, False, 0.4, sky)
         t1 = time.perf_counter()
-        tdraw = self._terrain_draws(camera, planes, (w, h), max_distance, stats) if terrain else None
+        chunks = self._select_chunks(camera, planes, (w, h), max_distance)
+        tdraw = self._terrain_draws(chunks, stats) if terrain else None
+        want_roads = objects and (object_mask is None or bool(np.asarray(object_mask)[self.road_mask()].any()))
+        rdraw = self._road_draws(chunks, stats) if want_roads else None
         t2 = time.perf_counter()
         odraw = self._object_draws(camera, planes, (w, h), max_distance, stats, boxes, min_pixels,
                                    lod_bias, object_mask) if objects else None
         t3 = time.perf_counter()
         result = self._draw(w, h, camera, tdraw, odraw, water and terrain, ids, depth, sky, textures,
-                            readback=readback, opaque_objects=opaque_objects)
+                            readback=readback, opaque_objects=opaque_objects, road_draws=rdraw)
         t4 = time.perf_counter()
         timings.update(setup=t1 - t0, terrain_prepare=t2 - t1, objects_prepare=t3 - t2, draw_readback=t4 - t3,
                        total=t4 - t0)
@@ -1006,7 +1133,8 @@ class Renderer:
         return result
 
     def _draw(self, w, h, camera, tdraw, odraw, water, want_ids, want_depth, sky, textures=True,
-              wire_draws=None, readback: bool = True, opaque_objects: bool = False) -> RenderResult:
+              wire_draws=None, readback: bool = True, opaque_objects: bool = False,
+              road_draws=None) -> RenderResult:
         gpu = self.gpu
         target = self._target(w, h)
         views = target["views"]
@@ -1033,6 +1161,15 @@ class Renderer:
                     current = name
                 rp.set_bind_group(1, group if group is not None else gpu.white_group)
                 rp.draw_indexed(count, 1, first, base, 0)
+        if road_draws:
+            # merged roads: right after the terrain they lie on, before ordinary objects
+            rp.set_pipeline(gpu.pipeline("road_solid" if opaque_objects else "road"))
+            for rd in road_draws:
+                rp.set_vertex_buffer(0, rd["vb"])
+                rp.set_index_buffer(rd["ib"], "uint32")
+                for tex, first, count in rd["draws"]:
+                    rp.set_bind_group(1, self._texture_group(tex) if textures else gpu.white_group)
+                    rp.draw_indexed(count, 1, first, 0, 0)
         blended = []
         if odraw is not None:
             rp.set_pipeline(gpu.pipeline("object"))

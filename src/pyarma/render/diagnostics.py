@@ -30,9 +30,17 @@ def is_road_model(path: str) -> bool:
     return "\\roads" in path.lower().replace("/", "\\")
 
 
-def road_mask(world) -> np.ndarray:
-    """Boolean array over ``world.objects``: True for road pieces."""
-    models = np.array([is_road_model(m) for m in world.models], dtype=bool)
+def road_mask(world, store=None) -> np.ndarray:
+    """Boolean array over ``world.objects``: True for road pieces.
+
+    With a :class:`~pyarma.render.cache.ModelStore` the engine's rule is used: class ``road``
+    models without geometry (bridges stay ordinary objects).  Without one, the path-name guess.
+    """
+    if store is not None:
+        from .roads import is_merged_road
+        models = np.array([is_merged_road(store.model_info(m)) for m in world.models], dtype=bool)
+    else:
+        models = np.array([is_road_model(m) for m in world.models], dtype=bool)
     if models.size == 0:
         return np.zeros(len(world.objects), dtype=bool)
     return models[np.asarray(world.objects["model"])]
@@ -57,13 +65,13 @@ class RoadCheck:
 
 
 def check_roads(session, world_path, center, radius: float, *, size=(512, 512), spot: str = "",
-                tolerance: float = 0.0) -> RoadCheck:
+                tolerance: float = 0.0, mask=None) -> RoadCheck:
     """Measure road/terrain conflicts in the square of ``radius`` around ``center`` (x, z).
 
     Uses an orthographic camera looking straight down, so depth differences are heights.
     "Hidden" is measured on what is actually drawn: a road pixel visible without terrain that
     is no longer a road pixel once the terrain is drawn.  ``tolerance`` is unused (kept for
-    callers).
+    callers).  ``mask`` selects the objects to check (default: the world's merged roads).
     """
     renderer = session.renderer
     if hasattr(world_path, "heights"):          # a World object instead of a path
@@ -76,7 +84,7 @@ def check_roads(session, world_path, center, radius: float, *, size=(512, 512), 
     w, h = int(size[0]), int(size[1])
     top = float(np.max(world.heights)) + 1500.0
     cam = Camera.top_down(float(center[0]), float(center[1]), float(radius), w / h, altitude=top)
-    mask = road_mask(world)
+    mask = renderer.road_mask() if mask is None else np.asarray(mask, dtype=bool)
     kw = dict(fog=False, water=False, max_distance=None)
     # roads alone, as drawn (ids of what would be visible without any terrain) ...
     roads = renderer.render(cam, (w, h), terrain=False, objects=True, object_mask=mask, ids=True, **kw)

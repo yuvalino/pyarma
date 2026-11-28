@@ -1,0 +1,42 @@
+{
+ "capraia_compound": {
+  "spot": "capraia_compound",
+  "road_pixels": 34909,
+  "hidden_pixels": 0,
+  "hidden_fraction": 0.0,
+  "gap_median": 0.0263,
+  "gap_p95_abs": 0.0827,
+  "floating_fraction": 0.0,
+  "road_objects": 120
+ },
+ "capraia_south_road": {
+  "spot": "capraia_south_road",
+  "road_pixels": 17940,
+  "hidden_pixels": 0,
+  "hidden_fraction": 0.0,
+  "gap_median": 0.045,
+  "gap_p95_abs": 0.0561,
+  "floating_fraction": 0.0,
+  "road_objects": 23
+ },
+ "capraia_slope_roads": {
+  "spot": "capraia_slope_roads",
+  "road_pixels": 6599,
+  "hidden_pixels": 0,
+  "hidden_fraction": 0.0,
+  "gap_median": 0.069,
+  "gap_p95_abs": 0.1633,
+  "floating_fraction": 0.0,
+  "road_objects": 52
+ },
+ "chernogorsk_roads": {
+  "spot": "chernogorsk_roads",
+  "road_pixels": 51159,
+  "hidden_pixels": 0,
+  "hidden_fraction": 0.0,
+  "gap_median": 0.0217,
+  "gap_p95_abs": 0.0777,
+  "floating_fraction": 0.0,
+  "road_objects": 105
+ }
+}

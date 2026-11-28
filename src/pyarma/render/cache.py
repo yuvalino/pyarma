@@ -522,6 +522,46 @@ def build_sections(lod, fs=None, binarized: bool | None = None) -> list:
     return secs
 
 
+def _ground_info(model, arrays: dict) -> dict:
+    """How the model relates to the ground: class, geometry LOD, placement, land flags.
+
+    ``class`` is the geometry LOD's class property (also in the ODOL header); a class ``road``
+    model without geometry faces is a merged road.  (internal spec: terrain-conformance)
+    """
+    from ..core import p3d
+    info = model.info or {}
+    out = {"class": str(info.get("class", "") or ""), "geometry_faces": 0, "placement": "",
+           "or_hints": int(info.get("or_hints", 0) or 0), "and_hints": int(info.get("and_hints", 0) or 0),
+           "animated": bool(info.get("animated", False))}
+    try:
+        geo = model.find_lod("geometry")
+    except p3d.P3dError:
+        geo = None
+    props = {}
+    if geo is not None:
+        out["geometry_faces"] = int(geo.triangle_count)
+        props = geo.properties
+    if not out["class"]:
+        # MLOD has no header copy: take the geometry LOD's property, else the first visual LOD's
+        cls = props.get("class", "")
+        if not cls:
+            vis = model.visual_lods()
+            try:
+                cls = model.lods[vis[0]].properties.get("class", "") if vis else ""
+            except p3d.P3dError:
+                cls = ""
+        out["class"] = str(cls)
+    out["class"] = out["class"].lower()
+    out["placement"] = str(props.get("placement", "")).lower()
+    try:
+        lc = model.find_lod("land_contact")
+    except p3d.P3dError:
+        lc = None
+    if lc is not None and 0 < lc.vertex_count <= 16:
+        arrays["land_contact"] = np.asarray(lc.positions, dtype=np.float32)
+    return out
+
+
 def _build_model(data: bytes, name: str, fs=None) -> tuple[dict, dict]:
     from ..core import p3d
     model = p3d.read_p3d(data, name=name)
@@ -557,6 +597,7 @@ def _build_model(data: bytes, name: str, fs=None) -> tuple[dict, dict]:
     radius = float(np.linalg.norm(np.maximum(np.abs(lo - center), np.abs(hi_ - center))))
     meta = {"path": name, "format": model.format, "version": model.version, "lods": lods_meta,
             "radius": radius, "all_resolutions": [float(r) for r in model.resolutions]}
+    meta.update(_ground_info(model, arrays))
     arrays["center"] = center
     arrays["bbox"] = np.stack([lo, hi_])
     return meta, arrays
@@ -629,6 +670,7 @@ class ModelStore:
         self.stats = {"model_hits": 0, "model_misses": 0, "texture_hits": 0, "texture_misses": 0}
         self._dir = cache_dir()
         self._files: dict = {}
+        self._infos: dict = {}
         #: textures larger than this are not read past (set by the renderer; None = read everything)
         self.max_texture_size: int | None = None
 
@@ -707,8 +749,29 @@ class ModelStore:
                             missing=True)
         lods = [GpuLod(l["resolution"], arrays[f"v{l['key']}"], arrays[f"i{l['key']}"], l["sections"])
                 for l in meta["lods"]]
+        if "land_contact" in arrays:
+            meta = dict(meta, land_contact=arrays["land_contact"])
         return GpuModel(path, arrays["center"], float(meta["radius"]), arrays["bbox"], lods,
                         missing=not lods, info=meta)
+
+    def model_info(self, path: str) -> dict:
+        """The model's metadata (class, placement, ...) without loading its geometry."""
+        key = path.lower()
+        m = self.models.get(key)
+        if m is not None:
+            return m.info
+        info = self._infos.get(key)
+        if info is None:
+            f = self._cache_file("model", path) if self.use_cache else None
+            if f is not None and f.exists():
+                try:
+                    info, _ = read_pack(f, lambda meta: set())
+                except (OSError, ValueError):
+                    info = None
+            if info is None:
+                info = self.model(path).info
+            self._infos[key] = info
+        return info
 
     # ---- textures -------------------------------------------------------------
     def texture_path(self, path: str) -> str:
