@@ -1,4 +1,6 @@
-# pyarma
+<p align="center"><img src="docs/pyarma-logo.png" alt="pyarma" width="240"></p>
+
+<h1 align="center">pyarma</h1>
 
 Clean-room Python readers for Bohemia Interactive "Real Virtuality" (Arma 2 / DayZ) file formats,
 plus a lightweight headless renderer that turns areas of a terrain - or single models - into PNGs.
