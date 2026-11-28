@@ -866,7 +866,7 @@ class Renderer:
         return m
 
     def _object_draws(self, cam: Camera, planes, size, max_distance: float, stats: dict, boxes: bool,
-                      min_pixels: float, lod_bias: float):
+                      min_pixels: float, lod_bias: float, object_mask=None):
         world = self.world
         objs = world.objects
         if len(objs) == 0:
@@ -877,6 +877,9 @@ class Renderer:
             z0, z1 = max(z0, cam.position[2] - max_distance), min(z1, cam.position[2] + max_distance)
         pad = 60.0
         cand = self._index.query_box(x0 - pad, z0 - pad, x1 + pad, z1 + pad)
+        if object_mask is not None:
+            # only draw the objects selected by a boolean array over world.objects
+            cand = cand[np.asarray(object_mask)[cand]]
         stats["object_candidates"] = int(cand.size)
         if cand.size == 0:
             return None
@@ -968,7 +971,8 @@ class Renderer:
                water: bool = True, boxes: bool = False, sun=None, ambient: float = 0.42, fog: bool = True,
                max_distance: float | None = None, ids: bool = False, depth: bool = False,
                min_pixels: float = 1.5, lod_bias: float = 1.0, textures: bool = True,
-               sky=(0.52, 0.66, 0.85), readback: bool = True) -> RenderResult:
+               sky=(0.52, 0.66, 0.85), readback: bool = True, object_mask=None,
+               opaque_objects: bool = False) -> RenderResult:
         """Render the current world.  Returns an image plus optional id/depth buffers."""
         if self.world is None:
             raise RuntimeError("no world loaded (call load_world or set_world)")
@@ -989,10 +993,10 @@ class Renderer:
         tdraw = self._terrain_draws(camera, planes, (w, h), max_distance, stats) if terrain else None
         t2 = time.perf_counter()
         odraw = self._object_draws(camera, planes, (w, h), max_distance, stats, boxes, min_pixels,
-                                   lod_bias) if objects else None
+                                   lod_bias, object_mask) if objects else None
         t3 = time.perf_counter()
         result = self._draw(w, h, camera, tdraw, odraw, water and terrain, ids, depth, sky, textures,
-                            readback=readback)
+                            readback=readback, opaque_objects=opaque_objects)
         t4 = time.perf_counter()
         timings.update(setup=t1 - t0, terrain_prepare=t2 - t1, objects_prepare=t3 - t2, draw_readback=t4 - t3,
                        total=t4 - t0)
@@ -1002,7 +1006,7 @@ class Renderer:
         return result
 
     def _draw(self, w, h, camera, tdraw, odraw, water, want_ids, want_depth, sky, textures=True,
-              wire_draws=None, readback: bool = True) -> RenderResult:
+              wire_draws=None, readback: bool = True, opaque_objects: bool = False) -> RenderResult:
         gpu = self.gpu
         target = self._target(w, h)
         views = target["views"]
@@ -1045,7 +1049,9 @@ class Renderer:
                         rp.draw_indexed(sec["count"], n, sec["start"], 0, first)
                         continue
                     mode = sec.get("alpha", "opaque")
-                    if mode == "blend" or sec.get("no_zwrite"):
+                    if opaque_objects:
+                        mode = "opaque"         # diagnostics: every section writes depth, alpha ignored
+                    elif mode == "blend" or sec.get("no_zwrite"):
                         blended.append((gl, sec, first, n))
                         continue
                     if sec.get("tree") is not None:
