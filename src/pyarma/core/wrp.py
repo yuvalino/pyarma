@@ -105,5 +105,147 @@ def read_8wvr(data: bytes, *, objects: bool = True) -> World:
 # OPRW
 # --------------------------------------------------------------------------
 
+_OPRW_OBJECT_V24 = np.dtype([("id", "<i4"), ("model", "<i4"), ("transform", "<f4", (4, 3)), ("remarks", "<u4")])
+_OPRW_OBJECT_V32 = np.dtype([("id", "<i4"), ("model", "<i4"), ("transform", "<f4", (4, 3)), ("remarks", "<u4"),
+                             ("extra", "<u4")])
+
+
+def _packed(r: BinaryReader, nbytes: int, lzo: bool) -> bytes:
+    """A block that is stored compressed when it is 1024 bytes or larger."""
+    if nbytes < 1024:
+        return r.bytes(nbytes)
+    if lzo:
+        out, used = lzo1x_decompress(r.buf, r.pos, nbytes)
+    else:
+        out, used = lzss_decompress(r.buf, r.pos, nbytes)
+    r.skip(used)
+    return out
+
+
+def read_quadtree(r: BinaryReader, width: int, height: int, dtype, tile_w: int, tile_h: int) -> np.ndarray:
+    """Read one quadtree-packed grid and return it as a dense ``(height, width)`` array.
+
+    Every leaf is 4 bytes holding a ``tile_h x tile_w`` tile of cells that repeats over the
+    leaf's rectangle; nodes have 4 x 4 children selected by a 16-bit mask.  The tree may cover
+    more than the grid; the surplus is dropped.
+    """
+    dt = np.dtype(dtype)
+    if dt.itemsize * tile_w * tile_h != 4:
+        raise WrpError("quadtree tile does not fill a 4 byte leaf")
+    a, c = tile_w.bit_length() - 1, tile_h.bit_length() - 1
+    bits_x, bits_z = max(width - 1, 0).bit_length(), max(height - 1, 0).bit_length()
+    levels = max(-(-(bits_x - a) // 2), -(-(bits_z - c) // 2), 0)
+    cover_w, cover_h = 1 << (2 * levels + a), 1 << (2 * levels + c)
+    out = np.zeros((height, width), dtype=dt)
+    buf = r.buf
+
+    def leaf(pos: int, x0: int, z0: int, w: int, h: int) -> None:
+        if x0 >= width or z0 >= height:
+            return
+        tile = np.frombuffer(buf, dtype=dt, count=tile_w * tile_h, offset=pos).reshape(tile_h, tile_w)
+        x1, z1 = min(x0 + w, width), min(z0 + h, height)
+        if tile_w == 1 and tile_h == 1 or (tile == tile.flat[0]).all():
+            out[z0:z1, x0:x1] = tile.flat[0]
+        else:
+            # leaf rectangles start on multiples of the tile size, so tiling from the corner is aligned
+            reps = (-(-(z1 - z0) // tile_h), -(-(x1 - x0) // tile_w))
+            out[z0:z1, x0:x1] = np.tile(tile, reps)[:z1 - z0, :x1 - x0]
+
+    def node(x0: int, z0: int, w: int, h: int, depth: int) -> None:
+        if depth > 16:
+            raise WrpError("quadtree too deep")
+        mask = r.u16()
+        cw, ch = w // 4, h // 4
+        for i in range(16):
+            cx, cz = x0 + (i % 4) * cw, z0 + (i // 4) * ch
+            if mask >> i & 1:
+                node(cx, cz, cw, ch, depth + 1)
+            else:
+                leaf(r.pos, cx, cz, cw, ch)
+                r.skip(4)
+
+    if r.u8() == 0:
+        leaf(r.pos, 0, 0, cover_w, cover_h)
+        r.skip(4)
+    else:
+        node(0, 0, cover_w, cover_h, 0)
+    return out
+
+
 def read_oprw(data: bytes, *, objects: bool = True) -> World:
-    raise WrpError("OPRW support not implemented yet")
+    """Binarized world.  Version 32 (DayZ) is verified on real files; versions 15..25 follow the
+    same documented layout but have not been tried on real data."""
+    r = BinaryReader(data)
+    if r.bytes(4) != b"OPRW":
+        raise WrpError("not an OPRW file")
+    version = r.u32()
+    if not (15 <= version <= 25 or version == 32):
+        raise WrpError(f"unsupported OPRW version {version}")
+    v32 = version >= 26
+    lzo = version >= 23
+    meta: dict = {"format": "OPRW", "version": version}
+    if v32:
+        meta["prefix_bytes"] = r.bytes(9).hex()
+    land_w, land_h, ter_w, ter_h = r.u32(), r.u32(), r.u32(), r.u32()
+    land_cell = r.f32()
+    if not (0 < land_w <= 8192 and 0 < land_h <= 8192 and 0 < ter_w <= 32768 and 0 < ter_h <= 32768):
+        raise WrpError("implausible OPRW grid sizes")
+    try:
+        read_quadtree(r, land_w, land_h, "<u2", 2, 1)                 # geography flags
+        read_quadtree(r, land_w, land_h, "u1", 2, 2)                  # sound environment
+        r.skip(12 * r.u32())                                          # mountain peaks
+        mat_index = read_quadtree(r, land_w, land_h, "<i2", 2, 1)
+        if version < 21:
+            _packed(r, land_w * land_h * 2, lzo)                      # random texture grid
+        if not v32:
+            if version >= 18:
+                _packed(r, ter_w * ter_h, lzo)                        # grass approximation
+            if version >= 22:
+                _packed(r, ter_w * ter_h, lzo)                        # primary texture
+        else:
+            meta["blob_head"] = _packed(r, r.u32(), lzo)[:4].decode("latin-1")
+        heights = np.frombuffer(_packed(r, ter_w * ter_h * 4, lzo), dtype="<f4").reshape(ter_h, ter_w).copy()
+        materials = []
+        for _ in range(r.u32()):
+            materials.append(r.asciiz())
+            if version >= 17:
+                r.u8()
+        models = [r.asciiz() for _ in range(r.u32())]
+        entities = []
+        for _ in range(r.u32()):
+            cls, model = r.asciiz(), r.asciiz()
+            pos = r.vec3()
+            eid = r.u32()
+            if v32:
+                r.u32()
+            entities.append((cls, model, pos, eid))
+        read_quadtree(r, land_w, land_h, "<i4", 1, 1)                 # object slot offsets
+        objects_size = r.i32()
+        read_quadtree(r, land_w, land_h, "<i4", 1, 1)                 # map-object slot offsets
+        map_objects_size = r.i32()
+        _packed(r, land_w * land_h, lzo)                              # persistence
+        _packed(r, ter_w * ter_h, lzo)                                # subdivision hints
+        meta["max_object_id"] = r.u32()
+        r.skip(r.u32())                                               # road network
+    except (EOFError, struct.error, IndexError, ValueError) as e:
+        if isinstance(e, WrpError):
+            raise
+        raise WrpError(f"OPRW v{version}: truncated or unexpected layout ({e})") from None
+    dt = _OPRW_OBJECT_V32 if v32 else _OPRW_OBJECT_V24
+    if objects_size < 0 or objects_size % dt.itemsize or r.pos + objects_size > len(data):
+        raise WrpError(f"OPRW v{version}: object block of {objects_size} bytes does not fit")
+    meta.update(land_grid=(land_w, land_h), land_cell_size=land_cell, object_count=objects_size // dt.itemsize,
+                map_objects_size=map_objects_size, entity_count=len(entities),
+                trailing_bytes=len(data) - (r.pos + objects_size + max(map_objects_size, 0)))
+    world_size = land_w * land_cell
+    world = World(cell_size=world_size / ter_w, heights=heights, models=models, materials=materials,
+                  material_index=mat_index, transform_space="center", meta=meta)
+    world.meta["entities"] = entities
+    if objects:
+        raw = np.frombuffer(data, dtype=dt, count=objects_size // dt.itemsize, offset=r.pos)
+        objs = np.empty(raw.size, dtype=OBJECT_DTYPE)
+        objs["model"] = raw["model"]
+        objs["id"] = raw["id"]
+        objs["transform"] = raw["transform"]
+        world.objects = objs
+    return world

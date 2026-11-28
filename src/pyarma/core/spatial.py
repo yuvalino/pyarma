@@ -36,6 +36,20 @@ class GridIndex:
         self.starts = np.zeros(self.nx * self.nz + 1, dtype=np.int64)
         np.cumsum(counts, out=self.starts[1:])
 
+    @classmethod
+    def from_arrays(cls, x, z, cell: float, bounds, order, starts) -> "GridIndex":
+        """Rebuild an index from arrays saved earlier (``x``/``z`` may be memory maps)."""
+        g = cls.__new__(cls)
+        g.x, g.z = x, z
+        g.cell = float(cell)
+        g.x0, g.z0 = float(bounds[0]), float(bounds[1])
+        g.nx = max(1, int(np.floor((bounds[2] - g.x0) / g.cell)) + 1)
+        g.nz = max(1, int(np.floor((bounds[3] - g.z0) / g.cell)) + 1)
+        g.order, g.starts = order, starts
+        if g.starts.size != g.nx * g.nz + 1:
+            raise ValueError("stored grid index does not match its bounds")
+        return g
+
     def __len__(self) -> int:
         return self.x.size
 
@@ -60,11 +74,11 @@ class GridIndex:
                 parts.append(self.order[a:b])
         if not parts:
             return np.zeros(0, dtype=np.int64)
-        idx = np.concatenate(parts)
-        px = self.x[idx]
-        pz = self.z[idx]
+        idx = np.sort(np.concatenate(parts))
+        px = np.asarray(self.x[idx])
+        pz = np.asarray(self.z[idx])
         keep = (px >= xmin) & (px <= xmax) & (pz >= zmin) & (pz <= zmax)
-        return np.sort(idx[keep])
+        return idx[keep]
 
     def query_radius(self, x: float, z: float, r: float) -> np.ndarray:
         idx = self.query_box(x - r, z - r, x + r, z + r)

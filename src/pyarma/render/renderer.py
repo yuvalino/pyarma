@@ -382,6 +382,9 @@ class Gpu:
                     break
                 chain.append(m)
             mips = chain
+        # the tiniest levels are never visible but cost one upload call each
+        while len(mips) > 1 and max(mips[-1][0], mips[-1][1]) < 16:
+            mips.pop()
         tex = self.device.create_texture(size=(w0, h0, 1), format=fmt, mip_level_count=len(mips),
                                          usage=wgpu.TextureUsage.TEXTURE_BINDING | wgpu.TextureUsage.COPY_DST)
         q = self.device.queue
@@ -470,6 +473,7 @@ class Renderer:
         self.fs = fs
         self.gpu = gpu
         self.store = _cache.ModelStore(fs, use_cache=use_cache)
+        self.store.max_texture_size = max_texture_size
         self.use_cache = use_cache
         self.max_texture_size = max_texture_size
         self.world = None
@@ -480,6 +484,8 @@ class Renderer:
         self._gpu_lods: dict = {}
         self._gpu_tex: dict = {}
         self._tex: dict = {}
+        self._land_tex: dict = {}
+        self._land = False
         self._chunk_tex: dict = {}
         self._targets: dict = {}
         self._globals = None
@@ -510,9 +516,13 @@ class Renderer:
                 self.satellite = _cache.Satellite(satellite)
             except (OSError, ValueError):
                 self.satellite = None
-        pos = world.positions
         sx, sz = world.size
-        self._index = GridIndex(pos[:, 0], pos[:, 2], cell=128.0, bounds=(0.0, 0.0, sx, sz))
+        self._index = world.meta.get("index")
+        if self._index is None:
+            pos = world.positions
+            self._index = GridIndex(pos[:, 0], pos[:, 2], cell=128.0, bounds=(0.0, 0.0, sx, sz))
+        self._land_tex.clear()
+        self._land = bool(self.satellite is None and world.materials and world.material_index is not None)
         if "normals" not in world.meta:
             world.meta["normals"] = _cache.compute_normals(world.heights, world.cell_size)
         h = np.asarray(world.heights)
@@ -590,8 +600,11 @@ class Renderer:
             u = np.linspace(0.0, 1.0, n, dtype=np.float32)
             group = None
             tex_px = 0
+            land_uv = None
             if sat is not None:
                 group, tex_px = self._chunk_texture(sat, i, j, cx, cz, ppm[k])
+            elif self._land:
+                group, land_uv = self._land_texture(i, j)
             if tex_px:
                 u_t = u * ((tex_px - 1.0) / tex_px) + 0.5 / tex_px
             else:
@@ -602,8 +615,14 @@ class Renderer:
             g[..., 1] = hh
             g[..., 2] = (np.arange(0, CHUNK + 1, step, dtype=np.float32) + j * CHUNK)[:, None] * cell
             g[..., 3:6] = nn
-            g[..., 6] = u_t[None, :]
-            g[..., 7] = u_t[:, None]
+            if land_uv is not None:
+                # satellite segment addressed by world position (the material's texgen)
+                ux, uz, u0, vx, vz, v0 = land_uv
+                g[..., 6] = g[..., 0] * ux + g[..., 2] * uz + u0
+                g[..., 7] = g[..., 0] * vx + g[..., 2] * vz + v0
+            else:
+                g[..., 6] = u_t[None, :]
+                g[..., 7] = u_t[:, None]
             flat = v[:n * n]
             edges = [np.arange(n), np.arange(n) + n * (n - 1), np.arange(n) * n, np.arange(n) * n + n - 1]
             for e_i, e in enumerate(edges):
@@ -647,6 +666,39 @@ class Renderer:
             if len(self._chunk_tex) > 600:
                 self._chunk_tex.clear()
             self._chunk_tex[key] = hit
+        return hit
+
+    def _land_texture(self, i: int, j: int):
+        """Satellite segment of terrain chunk (i, j) for worlds textured by land materials.
+
+        The land material of the chunk's centre cell names an rvmat whose stage 0 is the
+        satellite segment, addressed by a world-position texgen.  Returns (bind group, uv terms)
+        or (None, None) when the material or texture cannot be resolved.
+        """
+        key = (i, j)
+        hit = self._land_tex.get(key)
+        if hit is None:
+            from ..core import material as _mat
+            world = self.world
+            hit = (None, None)
+            mi = world.material_index
+            sx, sz = world.size
+            cell = world.cell_size
+            x = min((i + 0.5) * CHUNK * cell, sx - 1.0)
+            z = min((j + 0.5) * CHUNK * cell, sz - 1.0)
+            lx = min(int(x / sx * mi.shape[1]), mi.shape[1] - 1)
+            lz = min(int(z / sz * mi.shape[0]), mi.shape[0] - 1)
+            idx = int(mi[lz, lx])
+            name = world.materials[idx] if 0 <= idx < len(world.materials) else ""
+            mat = _mat.load_rvmat(name, self.fs) if name else None
+            if mat is not None and mat.stage(0):
+                gen = mat.texgen(0)
+                tex, _ = self._texture(mat.stage(0))
+                if tex is not None and gen.uv_source == _mat.UV_SOURCES["worldpos"]:
+                    hit = (self.gpu.texture_group(tex, clamp=(True, True)), gen.world_xz())
+            if len(self._land_tex) > 4096:
+                self._land_tex.clear()
+            self._land_tex[key] = hit
         return hit
 
     def _water(self, cam: Camera):

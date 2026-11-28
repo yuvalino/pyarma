@@ -51,6 +51,9 @@ _LINEAR_SUFFIXES = ("_dt", "_detail", "_cdt", "_mco", "_no", "_non", "_nopx", "_
 _LINEAR_TAGS = tuple(s[1:] for s in _LINEAR_SUFFIXES)
 
 
+_SAT_TILE = __import__("re").compile(r"(^|[\\/])s_\d+_\d+_lco$")
+
+
 def texture_is_srgb(path: str) -> bool:
     """Colour and macro maps are sRGB; masks, normal, detail, specular and AS maps are linear.
 
@@ -61,6 +64,8 @@ def texture_is_srgb(path: str) -> bool:
         tag = low.rsplit(")", 1)[0].rsplit(",", 1)[-1].strip()
         return tag not in _LINEAR_TAGS
     stem = low.rsplit(".", 1)[0]
+    if _SAT_TILE.search(stem):
+        return True                 # satellite segments are colour despite the _lco suffix
     i = stem.rfind("_")
     return stem[i:] not in _LINEAR_SUFFIXES if i >= 0 else True
 
@@ -71,6 +76,15 @@ class TexGen:
     #: rows (u', v'): u' = a*u + b*v + c
     u: tuple = (1.0, 0.0, 0.0)
     v: tuple = (0.0, 1.0, 0.0)
+    #: contribution of the third source coordinate (the "dir" row); only used by 3-D sources
+    w: tuple = (0.0, 0.0)
+
+    def world_xz(self) -> tuple:
+        """For ``uvSource = worldPos``: (u_per_x, u_per_z, u_0, v_per_x, v_per_z, v_0).
+
+        The source is the world position (x, height, z); the height terms are ignored.
+        """
+        return (self.u[0], self.w[0], self.u[2], self.v[0], self.w[1], self.v[2])
 
     @property
     def second_set(self) -> bool:
@@ -128,7 +142,8 @@ class Material:
 
 def _texgen_from_matrix(uv_source: int, m) -> TexGen:
     # m = 12 floats: rows aside, up, dir, pos.  u' = u*aside.x + v*up.x + pos.x ; v' likewise with .y
-    return TexGen(int(uv_source), (float(m[0]), float(m[3]), float(m[9])), (float(m[1]), float(m[4]), float(m[10])))
+    return TexGen(int(uv_source), (float(m[0]), float(m[3]), float(m[9])), (float(m[1]), float(m[4]), float(m[10])),
+                  (float(m[6]), float(m[7])))
 
 
 def from_odol(info: dict) -> Material:
@@ -149,7 +164,8 @@ def _cfg_texgen(cls) -> TexGen:
     a = [float(x) for x in t.lookup("aside", [1, 0, 0])]
     u = [float(x) for x in t.lookup("up", [0, 1, 0])]
     p = [float(x) for x in t.lookup("pos", [0, 0, 0])]
-    return TexGen(src, (a[0], u[0], p[0]), (a[1], u[1], p[1]))
+    d = [float(x) for x in t.lookup("dir", [0, 0, 1])]
+    return TexGen(src, (a[0], u[0], p[0]), (a[1], u[1], p[1]), (d[0], d[1]))
 
 
 def from_config(cfg, name: str = "") -> Material:

@@ -34,8 +34,9 @@ or `FileSystem.mount()`.
 | `core.vfs` | `FileSystem`: PBO + directory banks, prefixes, priorities, mount/unmount | done |
 | `core.config` | config.cpp / rvmat text (with `#include`, simple `#define`), rapified binary | done (no function macros) |
 | `core.paa` | PAA: DXT1-5 kept raw (LZO unwrapped), ARGB formats, numpy decode | done |
-| `core.p3d` | MLOD; ODOL v40-v50 (Arma 2) and v53-v56 (DayZ): geometry, sections, materials, selections, proxies | done (no skeleton/animations) |
-| `core.wrp` | `8WVR` and `1WZD` (DayZ Terrain Builder export) | done; binarized `OPRW` **not implemented** |
+| `core.p3d` | MLOD; ODOL v40-v50 (Arma 2) and v53-v56 (DayZ): header, skeleton, geometry, sections, materials, selections, proxies | done (no bone weights) |
+| `core.material` | embedded materials and .rvmat: shader, stages, texgens, flags | done |
+| `core.wrp` | `8WVR`, `1WZD` (DayZ Terrain Builder export), binarized `OPRW` v32 (DayZ) | done (OPRW 15-25 untested) |
 | `core.tb` | heightfield `.asc`, `objects.txt`, `.tml`, `layers.cfg` -> `World` | done |
 | `core.spatial` | grid index for "objects in box" | done |
 

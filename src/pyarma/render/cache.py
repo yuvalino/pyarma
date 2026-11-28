@@ -96,20 +96,33 @@ def write_pack(path, meta: dict, arrays: dict) -> None:
     os.replace(tmp, path)
 
 
-def read_pack(path):
-    """Return ``(meta, arrays)``; arrays are read-only views into one buffer."""
+def read_pack(path, select=None):
+    """Return ``(meta, arrays)``; arrays are read-only views into one buffer.
+
+    ``select(meta)`` may return the set of array names wanted; the others are not read from
+    disk (used to skip the largest mip levels of big textures).
+    """
     with open(path, "rb") as f:
-        buf = f.read()
-    if buf[:8] != _MAGIC:
-        raise ValueError(f"{path}: not a pyarma pack")
-    n = struct.unpack_from("<Q", buf, 8)[0]
-    head = json.loads(buf[16:16 + n])
-    base = 16 + n
+        head_raw = f.read(16)
+        if head_raw[:8] != _MAGIC:
+            raise ValueError(f"{path}: not a pyarma pack")
+        n = struct.unpack_from("<Q", head_raw, 8)[0]
+        head = json.loads(f.read(n))
+        index = head["arrays"]
+        want = set(select(head["meta"])) if select is not None else None
+        names = [k for k in index if want is None or k in want]
+        if not names:
+            return head["meta"], {}
+        lo = min(index[k][2] for k in names)
+        hi = max(index[k][2] + index[k][3] for k in names)
+        f.seek(16 + n + lo)
+        buf = f.read(hi - lo)
     arrays = {}
-    for name, (dt, shape, off, size) in head["arrays"].items():
+    for name in names:
+        dt, shape, off, size = index[name]
         dtype = np.dtype(dt)
         count = size // dtype.itemsize if dtype.itemsize else 0
-        arrays[name] = np.frombuffer(buf, dtype=dtype, count=count, offset=base + off).reshape(shape)
+        arrays[name] = np.frombuffer(buf, dtype=dtype, count=count, offset=off - lo).reshape(shape)
     return head["meta"], arrays
 
 
@@ -156,6 +169,31 @@ def compute_normals(heights: np.ndarray, cell: float) -> np.ndarray:
     return np.round(n * 127).astype(np.int8)
 
 
+INDEX_CELL = 128.0
+
+
+def _save_index(d: Path, world) -> None:
+    from ..core.spatial import GridIndex
+    pos = np.asarray(world.positions)
+    sx, sz = world.size
+    g = GridIndex(pos[:, 0], pos[:, 2], cell=INDEX_CELL, bounds=(0.0, 0.0, sx, sz))
+    np.save(d / "index_x.npy", pos[:, 0].astype(np.float32))
+    np.save(d / "index_z.npy", pos[:, 2].astype(np.float32))
+    np.save(d / "index_order.npy", g.order.astype(np.int32))
+    np.save(d / "index_starts.npy", g.starts.astype(np.int64))
+
+
+def _load_index(d: Path, world):
+    from ..core.spatial import GridIndex
+    try:
+        sx, sz = world.size
+        return GridIndex.from_arrays(np.load(d / "index_x.npy", mmap_mode="r"), np.load(d / "index_z.npy", mmap_mode="r"),
+                                     INDEX_CELL, (0.0, 0.0, sx, sz), np.load(d / "index_order.npy", mmap_mode="r"),
+                                     np.load(d / "index_starts.npy", mmap_mode="r"))
+    except (OSError, ValueError):
+        return None
+
+
 def load_world(path, *, use_cache: bool = True):
     """Load a WRP or Terrain Builder project as a ``World``, through the cache.
 
@@ -178,7 +216,11 @@ def load_world(path, *, use_cache: bool = True):
         normals = np.load(d / "normals.npy", mmap_mode="r")
         objects = np.load(d / "objects.npy", mmap_mode="r")
         world = World(cell_size=meta["cell_size"], heights=heights, models=meta["models"], objects=objects,
-                      transform_space=meta["transform_space"], source=str(path), meta=meta["meta"])
+                      transform_space=meta["transform_space"], source=str(path), meta=meta["meta"],
+                      materials=meta.get("materials", []))
+        if (d / "material_index.npy").exists():
+            world.material_index = np.load(d / "material_index.npy", mmap_mode="r")
+        world.meta["index"] = _load_index(d, world)
     else:
         if path.is_file():
             from ..core import wrp
@@ -188,7 +230,7 @@ def load_world(path, *, use_cache: bool = True):
             world = tb.load_project(path)
         normals = compute_normals(world.heights, world.cell_size)
         keep = {k: v for k, v in world.meta.items()
-                if isinstance(v, (str, int, float, list, tuple)) and k != "template_names"}
+                if isinstance(v, (str, int, float, list, tuple)) and k not in ("template_names", "entities")}
         tpl = world.meta.get("templates")
         if tpl:
             keep["template_bounds"] = {t.file.lower(): [list(t.bounding_min), list(t.bounding_max)]
@@ -202,9 +244,14 @@ def load_world(path, *, use_cache: bool = True):
             np.save(d / "heights.npy", np.ascontiguousarray(world.heights, dtype=np.float32))
             np.save(d / "normals.npy", normals)
             np.save(d / "objects.npy", np.ascontiguousarray(world.objects, dtype=OBJECT_DTYPE))
+            if world.material_index is not None:
+                np.save(d / "material_index.npy", np.ascontiguousarray(world.material_index))
+            _save_index(d, world)
             meta_file.write_text(json.dumps({"cell_size": world.cell_size, "models": world.models,
-                                             "transform_space": world.transform_space, "meta": keep}),
+                                             "transform_space": world.transform_space, "meta": keep,
+                                             "materials": world.materials}),
                                  encoding="utf-8")
+            world.meta["index"] = _load_index(d, world)
     world.meta["normals"] = normals
     return world
 
@@ -556,13 +603,21 @@ class ModelStore:
         self.errors: dict[str, str] = {}
         self.stats = {"model_hits": 0, "model_misses": 0, "texture_hits": 0, "texture_misses": 0}
         self._dir = cache_dir()
+        self._files: dict = {}
+        #: textures larger than this are not read past (set by the renderer; None = read everything)
+        self.max_texture_size: int | None = None
 
     # ---- paths ----------------------------------------------------------------
     def _cache_file(self, kind: str, path: str):
+        memo = (kind, path.lower())
+        hit = self._files.get(memo, 0)
+        if hit != 0:
+            return hit
         stamp = self.fs.stamp(path)
-        if stamp is None:
-            return None
-        return self._dir / f"{kind}_{_key(kind, stamp)}.pack"
+        hit = None if stamp is None else self._dir / f"{kind}_{_key(kind, stamp)}.pack"
+        if hit is not None:
+            self._files[memo] = hit         # misses are not remembered: the file may appear later
+        return hit
 
     def prewarm(self, model_paths=(), texture_paths=(), progress=None) -> dict:
         """Build missing cache entries, in parallel processes when there are many."""
@@ -648,6 +703,16 @@ class ModelStore:
         self.textures[key] = t
         return t
 
+    def _wanted_mips(self, meta: dict) -> set:
+        limit = self.max_texture_size
+        mips = meta["mips"]
+        if not limit:
+            return {f"m{n}" for n in range(len(mips))}
+        first = 0
+        while first < len(mips) - 1 and max(mips[first]) > limit:
+            first += 1
+        return {f"m{n}" for n in range(first, len(mips))}
+
     def _load_texture(self, path: str) -> TextureData | None:
         col = procedural_color(path)
         if col is not None:
@@ -661,7 +726,7 @@ class ModelStore:
         f = self._cache_file("texture", path) if self.use_cache else None
         try:
             if f is not None and f.exists():
-                meta, arrays = read_pack(f)
+                meta, arrays = read_pack(f, self._wanted_mips)
                 self.stats["texture_hits"] += 1
             else:
                 data = self.fs.read(path)
@@ -672,7 +737,7 @@ class ModelStore:
         except Exception as e:  # noqa: BLE001
             self.errors[path] = f"{type(e).__name__}: {e}"
             return None
-        mips = [(w, h, arrays[f"m{n}"]) for n, (w, h) in enumerate(meta["mips"])]
+        mips = [(w, h, arrays[f"m{n}"]) for n, (w, h) in enumerate(meta["mips"]) if f"m{n}" in arrays]
         if not mips:
             return None
         return TextureData(meta["format"], mips[0][0], mips[0][1], mips, meta["alpha"],

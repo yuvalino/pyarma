@@ -26,8 +26,32 @@ Not documented on the wiki.  Everything below was **observed in
 Check: parsing with these rules yields exactly 188,323 objects and 505 distinct models - the
 same numbers as `source\objects.txt` - and leaves exactly one 56-byte terminator.
 
-## OPRW (binarized) - not implemented
+## OPRW (binarized)
 
-`read_oprw` raises `WrpError`.  The wiki page `Wrp_File_Format_-_OPRWv17_to_24` documents
-versions up to 24 (Arma 2); DayZ ships version 32 (`P:\DZ\worlds\chernarusplus\world\ChernarusPlus.wrp`),
-whose differences have not been worked out yet.
+Implemented for version 32 (DayZ) and, untested on real files, 15..25.  The layout follows
+**internal spec: oprw** (a plain-language specification written for this project, not part of
+this repository; for v32 it was itself worked out from the two DayZ worlds).  The wiki page
+`Wrp_File_Format_-_OPRWv17_to_24` covers the older versions and agrees on the overall order.
+
+What pyarma reads: grid header, land material index grid (quadtree), heightmap (LZO, row 0 =
+south), land material names, model names, static entities, and the flat block of fixed-size
+object records (64 bytes in v32: id, model index, 4x3 transform, two trailing u32).  Skipped:
+geography and sound grids, peaks, the `ENFI` blob, persistence and subdivision grids, the road
+network, map objects.  Object transforms use the same bounding-centre convention as 8WVR.
+
+Verified on `P:\DZ\worlds\chernarusplus\world\ChernarusPlus.wrp` and
+`P:\DZ\worlds\enoch\world\enoch.wrp` (`tests/test_oprw.py`):
+
+| | ChernarusPlus | Enoch |
+|---|---|---|
+| terrain grid, cell | 2048 x 2048, 7.5 m | 2048 x 2048, 6.25 m |
+| land grid, cell | 256 x 256, 60 m | 256 x 256, 50 m |
+| world size | 15360 m | 12800 m |
+| objects / models | 2,971,218 / 2,352 | 2,931,496 / 2,468 |
+| bytes left after the last block | 0 | 0 |
+
+Observed, independent of the spec: `House_1W01.p3d` placements have their model origin within
+1.5 m (median) of the terrain when the heightmap is read row 0 = south, and tens of metres off
+with the transposed grid; the land material of a cell names an rvmat whose stage 0 is the
+satellite segment `s_AAA_BBB_lco.paa`, addressed by a `worldPos` texgen that maps that cell
+into 0..1 (this is how the renderer textures such terrains).

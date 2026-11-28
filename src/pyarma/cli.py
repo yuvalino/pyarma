@@ -17,12 +17,17 @@ def _add_fs_args(p):
     p.add_argument("--root", default="auto",
                    help="directory mounted as the virtual P: root (default: PYARMA_DATA_ROOT or P:\\; 'none' to disable)")
     p.add_argument("--no-cache", action="store_true", help="do not read or write the on-disk cache")
+    p.add_argument("--max-texture", type=int, default=None, metavar="PIXELS",
+                   help="largest texture size uploaded (default 1024 for worlds, 4096 for single models); "
+                        "smaller is faster on dense scenes")
     p.add_argument("--timings", action="store_true", help="print a timing breakdown")
 
 
 def _session(args, **kw):
     from .render.shots import ShotSession
     root = None if str(args.root).lower() == "none" else args.root
+    if getattr(args, "max_texture", None):
+        kw["max_texture_size"] = args.max_texture
     return ShotSession(mounts=args.mount, mount_dirs=args.mount_dir, root=root, use_cache=not args.no_cache, **kw)
 
 
