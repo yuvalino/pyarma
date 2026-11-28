@@ -75,6 +75,18 @@ def cmd_shot_object(args):
 
 def cmd_shot_batch(args):
     with _session(args) as s:
+        if args.shots == "-":
+            # server mode: one JSON shot per input line, one JSON record per output line
+            for line in sys.stdin:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    rec = s.batch([json.loads(line)], out_dir=args.out_dir)[0]
+                except ValueError as e:
+                    rec = {"ok": False, "error": f"bad JSON: {e}"}
+                print(json.dumps(rec, default=float), flush=True)
+            return 0
         t = time.perf_counter()
         records = s.batch(args.shots, out_dir=args.out_dir,
                           progress=(lambda r: print(f"[{r['index']}] {r.get('out')} "
@@ -279,7 +291,19 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
-    return int(args.func(args) or 0)
+    if args.cmd in ("shot", "render"):
+        # start creating the GPU device before the heavy imports and the data load
+        from .render import _device
+        _device.start_async()
+    code = int(args.func(args) or 0)
+    if argv is None and args.cmd in ("shot", "render"):
+        # One-shot commands: everything is written and closed by now.  Skipping the interpreter
+        # and GPU-driver teardown saves a noticeable slice of a ~1 s process.
+        import os
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(code)
+    return code
 
 
 if __name__ == "__main__":

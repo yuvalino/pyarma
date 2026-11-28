@@ -163,19 +163,17 @@ INSTANCE_LAYOUT = {
 class Gpu:
     """Device, pipelines and shared samplers.  Create once, reuse for many renders."""
 
-    def __init__(self, power_preference: str = "high-performance"):
-        import wgpu
-        self.wgpu = wgpu
+    def __init__(self, power_preference: str = "high-performance", request=None):
+        from . import _device
         t0 = time.perf_counter()
-        adapter = wgpu.gpu.request_adapter_sync(power_preference=power_preference)
-        if adapter is None:
-            raise RuntimeError("no wgpu adapter available")
-        self.adapter = adapter
-        self.has_bc = "texture-compression-bc" in adapter.features
-        feats = ["texture-compression-bc"] if self.has_bc else []
-        self.device = adapter.request_device_sync(required_features=feats)
-        self.init_seconds = time.perf_counter() - t0
+        made = request.wait() if request is not None else _device.create_device(power_preference)
+        self.wgpu = made["wgpu"]
+        self.adapter = made["adapter"]
+        self.device = made["device"]
+        self.has_bc = made["has_bc"]
+        self.init_seconds = made["seconds"]
         self._build()
+        self.build_seconds = time.perf_counter() - t0
 
     def _build(self) -> None:
         wgpu, dev = self.wgpu, self.device

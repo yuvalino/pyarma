@@ -12,7 +12,7 @@ license = { text = "TBD" }
 dependencies = ["numpy>=1.26"]
 
 [project.optional-dependencies]
-render = ["wgpu>=0.19", "pillow>=10"]
+render = ["wgpu>=0.19", "pillow>=10", "glfw", "rendercanvas"]
 lzo = ["python-lzo"]
 dev = ["pytest>=8", "pillow>=10"]
 

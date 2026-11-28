@@ -119,10 +119,11 @@ class ShotSession:
 
     def _init_gpu(self):
         try:
+            from . import _device
             from .renderer import Gpu
             t = time.perf_counter()
-            self._gpu = Gpu()
-            self.timings["gpu_init"] = time.perf_counter() - t
+            self._gpu = Gpu(request=_device.take_pending())
+            self.timings["gpu_init"] = max(time.perf_counter() - t, self._gpu.init_seconds)
         except Exception as e:      # noqa: BLE001 - re-raised on the calling thread
             self._gpu_error = e
 
