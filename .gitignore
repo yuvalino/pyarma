@@ -1,0 +1,20 @@
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.cache/
+cache/
+# never commit game data or extracted assets
+*.pbo
+*.bmp
+*.p3d
+*.paa
+*.pac
+*.wrp
+*.rvmat
+*.bin
+*.npz
+/out/

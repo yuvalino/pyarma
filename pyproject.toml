@@ -1,0 +1,31 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "pyarma"
+version = "0.1.0"
+description = "Clean-room Python readers for Real Virtuality (Arma 2 / DayZ) file formats, plus a headless terrain renderer"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "TBD" }
+dependencies = ["numpy>=1.26"]
+
+[project.optional-dependencies]
+render = ["wgpu>=0.19", "pillow>=10"]
+lzo = ["python-lzo"]
+dev = ["pytest>=8", "pillow>=10"]
+
+[project.scripts]
+pyarma = "pyarma.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/pyarma"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+markers = [
+    "data: needs real game data under PYARMA_DATA_ROOT",
+    "gpu: needs a wgpu adapter",
+]
