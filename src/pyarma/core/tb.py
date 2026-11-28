@@ -246,7 +246,7 @@ def load_project(directory, *, objects: bool = True) -> World:
             raise FileNotFoundError(f"no heightfield .asc in {d}")
         asc_path = cands[0]
     asc = read_asc(asc_path)
-    world = World(cell_size=asc.cellsize, heights=asc.heights, transform_space="origin",
+    world = World(cell_size=asc.cellsize, heights=asc.heights, transform_space="center",
                   source=str(d), meta={"xll": asc.xll, "yll": asc.yll})
     sat = d / "satellite.bmp"
     if sat.exists():
@@ -280,7 +280,14 @@ def load_project(directory, *, objects: bool = True) -> World:
         objs["transform"][:, :3, :] = euler_to_matrix(tb.yaw, tb.pitch, tb.roll, tb.scale)
         objs["transform"][:, 3, 0] = x
         objs["transform"][:, 3, 2] = z
-        objs["transform"][:, 3, 1] = world.height_at(x, z) + tb.z
+        # Terrain Builder positions are the x/z of the model's bounding centre; the
+        # relative height puts the model's own y=0 plane at terrain + z.  Adding the
+        # template's BoundingCenter.y therefore gives the same centre-space matrix
+        # a WRP stores (checked against the exported Capraia WRP: x/z identical,
+        # y within a few cm, see docs/formats/tb.md).
+        center_y = np.array([(templates[n.lower()].bounding_center or (0, 0, 0))[1]
+                             if n.lower() in templates else 0.0 for n in tb.names], dtype=np.float64)
+        objs["transform"][:, 3, 1] = world.height_at(x, z) + tb.z + center_y[tb.name_index] * tb.scale
         world.models = models
         world.objects = objs
         world.meta["template_names"] = tb.names

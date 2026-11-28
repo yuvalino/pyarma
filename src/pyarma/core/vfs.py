@@ -240,6 +240,23 @@ class FileSystem:
             self._cache.clear()
         return len(victims)
 
+    def spec(self) -> list:
+        """Picklable description of the mounts, see :meth:`from_spec` (used by worker processes)."""
+        return [(b.kind, str(b.path), b.prefix, b.priority) for b in sorted(self.banks, key=lambda b: b.order)]
+
+    @classmethod
+    def from_spec(cls, spec) -> "FileSystem":
+        fs = cls()
+        for kind, path, prefix, priority in spec:
+            try:
+                if kind == "pbo":
+                    fs.mount_pbo(path, prefix, priority)
+                else:
+                    fs.mount_dir(path, prefix, priority)
+            except (PboError, OSError) as e:
+                fs.skipped.append((path, str(e)))
+        return fs
+
     def close(self) -> None:
         for b in list(self.banks):
             b.close()

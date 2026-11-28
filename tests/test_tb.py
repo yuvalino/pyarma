@@ -60,11 +60,11 @@ def test_tml_and_project_synthetic(tmp_path):
     w = tb.load_project(tmp_path)
     assert w.models == ["a\\tree.p3d", "a\\rock.p3d"]
     assert w.meta["unresolved_templates"] == []
-    assert w.transform_space == "origin"
+    assert w.transform_space == "center"
     assert w.meta["layers"]["layers"]["sand"]["colors"] == [(255, 255, 0)]
     tr = w.objects["transform"]
     # x is offset by xllcorner; height = terrain + relative z; (5, 5) is grid node [1][1] = 2
-    np.testing.assert_allclose(tr[0, 3], [5.0, 2.0 + 1.5, 5.0])
+    np.testing.assert_allclose(tr[0, 3], [5.0, 2.0 + 1.5 + 0.5 * 2.0, 5.0])   # + BoundingCenter.y * scale
     np.testing.assert_allclose(tr[1, 3], [0.0, 4.0, 0.0])
     # yaw 90 deg clockwise: model +z (north) now points east, scaled by 2
     np.testing.assert_allclose(tr[0, 2], [2, 0, 0], atol=1e-6)
@@ -112,5 +112,5 @@ def test_capraia_project(capraia_tb):
     assert w.meta["unresolved_templates"] == []
     pos = w.positions
     assert pos[:, 0].min() >= 0 and pos[:, 0].max() <= 10240
-    assert pos[:, 1].min() > -60 and pos[:, 1].max() < 500
+    assert pos[:, 1].min() > -60 and pos[:, 1].max() < 600      # bounding centres, e.g. of a tall mast
     assert set(w.meta["layers"]["layers"]) == {"sable", "herbe", "terre", "base", "roche", "roche2"}
