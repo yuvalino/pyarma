@@ -87,8 +87,8 @@ satellite image (memory-mapped, mips cached); objects as instanced draws per (mo
 numpy frustum culling; DXT1/DXT5 uploaded directly as BC1/BC3; alpha test; one sun light, diffuse
 texture only; optional depth and object-id buffers.  It is a viewer, not a simulation.
 
-Known limits: multi-materials show only their first colour map; no shadows, no clutter, no roads
-from shapefiles; `--boxes` draws bounding boxes instead of meshes.
+Known limits: diffuse colour only (multi-materials blend their four colour maps by the mask, but detail,
+normal and specular maps are ignored); no shadows, no clutter; `--boxes` draws bounding boxes instead of meshes.
 
 ### Speed
 

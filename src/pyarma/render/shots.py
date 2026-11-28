@@ -207,6 +207,7 @@ class ShotSession:
                size=(1280, 960), out=None, lod: int = 0, wireframe: bool = False, textures: bool = True,
                sun=None, time_of_day: float | None = None, ids: bool = False, depth: bool = False):
         """Screenshot of one model.  Without ``campos``/``lookat`` the camera frames the whole model."""
+        from .renderer import section_textures
         t0 = time.perf_counter()
         size = _parse_size(size)
         gm = self.renderer.store.model(str(model))
@@ -215,8 +216,9 @@ class ShotSession:
         # touch the textures while the GPU is still initialising
         if gm.lods:
             for sec in gm.lods[max(0, min(int(lod), len(gm.lods) - 1))].sections:
-                if textures and sec[2]:
-                    self.renderer.store.texture(sec[2])
+                if textures:
+                    for t in section_textures(sec):
+                        self.renderer.store.texture(t)
         t1 = time.perf_counter()
         self._ensure_gpu()
         t2 = time.perf_counter()

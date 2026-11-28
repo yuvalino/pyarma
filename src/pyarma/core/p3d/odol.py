@@ -147,15 +147,15 @@ def _read_header(buf: bytes):
 # LOD pieces
 # --------------------------------------------------------------------------
 
-def _read_stage(r: BinaryReader, mtype: int) -> str:
+def _read_stage(r: BinaryReader, mtype: int) -> tuple:
+    """Returns (texture, texgen index)."""
     if mtype >= 5:
         r.u32()                 # texture filter
     tex = r.asciiz()
-    if mtype >= 8:
-        r.u32()                 # index of the uv transform (texgen)
+    texgen = r.u32() if mtype >= 8 else 0
     if mtype >= 11:
         r.u8()                  # use world environment map
-    return tex
+    return tex, texgen
 
 
 def _read_material(r: BinaryReader, ctx: OdolContext) -> dict:
@@ -187,12 +187,16 @@ def _read_material(r: BinaryReader, ctx: OdolContext) -> dict:
     n_texgen = r.u32() if mtype > 8 else 0
     if n_stages > 64 or n_texgen > 64:
         raise P3dError(f"implausible stage count {n_stages}/{n_texgen} at {r.pos - 8}")
-    stages = [_read_stage(r, mtype) for _ in range(n_stages)]
-    r.skip(n_texgen * 52)       # ulong uvSource + float[12]
+    stage_recs = [_read_stage(r, mtype) for _ in range(n_stages)]
+    texgens = []
+    for _ in range(n_texgen):   # ulong uvSource + float[12] (rows aside, up, dir, pos)
+        src = r.u32()
+        texgens.append({"uv_source": src, "matrix": [float(x) for x in r.array("<f4", 12)]})
     if mtype >= 10:
-        stages.append(_read_stage(r, mtype))   # the trailing "TI" stage
+        stage_recs.append(_read_stage(r, mtype))   # the trailing "TI" stage
     return {"name": name, "type": mtype, "pixel_shader": pixel_shader, "vertex_shader": vertex_shader,
-            "surface": surface, "render_flags": render_flags, "stages": stages}
+            "surface": surface, "render_flags": render_flags, "stages": [t for t, _ in stage_recs],
+            "stage_texgen": [g for _, g in stage_recs], "texgens": texgens}
 
 
 def _read_section(r: BinaryReader, ctx: OdolContext) -> dict:
@@ -352,8 +356,11 @@ def _read_lod(buf: bytes, start: int, end: int, ctx: OdolContext, resolution: fl
     # ---- vertex table ---------------------------------------------------------
     uvs = _read_uvset(r, ctx)
     n_uv = r.u32()
-    for _ in range(max(0, n_uv - 1)):
-        _read_uvset(r, ctx)
+    uvs2 = None
+    for k in range(max(0, n_uv - 1)):
+        extra = _read_uvset(r, ctx)
+        if k == 0:
+            uvs2 = extra
     pts = ctx.array(r, np.dtype(("<f4", 3)))
     if v >= 45:
         normals = _decode_normals(ctx.condensed(r, "<u4"))
@@ -368,7 +375,8 @@ def _read_lod(buf: bytes, start: int, end: int, ctx: OdolContext, resolution: fl
     if indices.size and nv and int(indices.max()) >= nv:
         raise P3dError(f"face index {int(indices.max())} out of range ({nv} vertices)")
     return Lod(resolution, positions, normals, uvs, indices, sections, properties, selections, proxies,
-               textures, [m["name"] for m in materials], materials, face_count=n_faces, point_count=nv)
+               textures, [m["name"] for m in materials], materials, face_count=n_faces, point_count=nv,
+               uvs2=uvs2 if uvs2 is not None and uvs2.shape[0] == nv else None)
 
 
 def _count(r: BinaryReader, limit: int, what: str) -> int:

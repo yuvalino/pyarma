@@ -76,6 +76,7 @@ class Lod:
     materials: list[str] = field(default_factory=list)
     #: ODOL only: embedded material records ({"name", "type", "stages": [texture, ...], ...})
     material_info: list[dict] = field(default_factory=list)
+    uvs2: np.ndarray | None = None               # second UV set (multi-material masks), if present
     face_count: int = 0                          # polygons in the file (quads count once)
     point_count: int = 0                         # points in the file before vertex splitting
 

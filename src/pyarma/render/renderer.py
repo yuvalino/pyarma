@@ -10,7 +10,7 @@ import numpy as np
 from . import cache as _cache
 from .camera import Camera, aabbs_in_frustum, frustum_planes, spheres_in_frustum, sun_direction
 
-__all__ = ["Gpu", "Renderer", "RenderResult", "save_png"]
+__all__ = ["Gpu", "Renderer", "RenderResult", "save_png", "section_textures"]
 
 CHUNK = 64                      # terrain cells per chunk side
 COLOR_FORMAT = "rgba8unorm-srgb"
@@ -29,10 +29,23 @@ struct Globals {
 @group(1) @binding(0) var tex: texture_2d<f32>;
 @group(1) @binding(1) var samp: sampler;
 
+// multi-material: group(1) holds colour map 0, group(2) the other layers
+struct Multi {
+    t: array<vec4<f32>, 10>,   // per stage (co0..co3, mask): u row, v row = (a, b, c, 0) -> a*u + b*v + c
+    p: vec4<f32>,              // x = mask uses the second UV set, y = macro map present
+};
+@group(2) @binding(0) var co1: texture_2d<f32>;
+@group(2) @binding(1) var co2: texture_2d<f32>;
+@group(2) @binding(2) var co3: texture_2d<f32>;
+@group(2) @binding(3) var mask_tex: texture_2d<f32>;
+@group(2) @binding(4) var mc_tex: texture_2d<f32>;
+@group(2) @binding(5) var<uniform> mm: Multi;
+
 struct VIn {
     @location(0) pos: vec3<f32>,
     @location(1) normal: vec3<f32>,
     @location(2) uv: vec2<f32>,
+    @location(7) uv2: vec2<f32>,
 };
 struct IIn {
     @location(3) m0: vec4<f32>,
@@ -46,6 +59,7 @@ struct VOut {
     @location(1) normal: vec3<f32>,
     @location(2) uv: vec2<f32>,
     @location(3) @interpolate(flat) id: u32,
+    @location(4) uv2: vec2<f32>,
 };
 struct FOut {
     @location(0) color: vec4<f32>,
@@ -57,6 +71,7 @@ struct FOut {
     o.world = v.pos;
     o.normal = v.normal;
     o.uv = v.uv;
+    o.uv2 = v.uv2;
     o.id = 0u;
     o.clip = g.view_proj * vec4<f32>(v.pos, 1.0);
     return o;
@@ -69,6 +84,7 @@ struct FOut {
     let n = vec4<f32>(v.normal, 0.0);
     o.normal = vec3<f32>(dot(i.m0, n), dot(i.m1, n), dot(i.m2, n));
     o.uv = v.uv;
+    o.uv2 = v.uv2;
     o.id = i.id;
     o.clip = g.view_proj * vec4<f32>(o.world, 1.0);
     return o;
@@ -132,6 +148,63 @@ fn shade(base: vec3<f32>, n_in: vec3<f32>, world: vec3<f32>, wrap: f32) -> vec3<
     return o;
 }
 
+// leaves and grass: alpha is a cut-out with a low threshold (leaf texels sit around 0.2-0.5)
+@fragment fn fs_object_foliage(i: VOut) -> FOut {
+    var o: FOut;
+    var c = textureSample(tex, samp, i.uv);
+    if (g.params.z < 0.5) {
+        c = vec4<f32>(0.45, 0.55, 0.35, c.a);
+    }
+    if (c.a < 0.16) {
+        discard;
+    }
+    o.color = vec4<f32>(shade(c.rgb, i.normal, i.world, 1.0), 1.0);
+    o.id = i.id;
+    return o;
+}
+
+// translucent leftovers of alpha textures (glass): everything the opaque pass discarded
+@fragment fn fs_object_blend(i: VOut) -> FOut {
+    var o: FOut;
+    let c = textureSample(tex, samp, i.uv);
+    if (c.a >= g.cam.w || c.a < 0.02 || g.params.z < 0.5) {
+        discard;
+    }
+    o.color = vec4<f32>(shade(c.rgb, i.normal, i.world, 1.0), c.a);
+    o.id = i.id;
+    return o;
+}
+
+fn mxf(k: i32, uv: vec2<f32>) -> vec2<f32> {
+    let a = mm.t[2 * k];
+    let b = mm.t[2 * k + 1];
+    return vec2<f32>(a.x * uv.x + a.y * uv.y + a.z, b.x * uv.x + b.y * uv.y + b.z);
+}
+
+@fragment fn fs_object_multi(i: VOut) -> FOut {
+    var o: FOut;
+    // sample everything before any branch (derivatives must be computed in uniform control flow)
+    var muv = mxf(4, i.uv);
+    if (mm.p.x > 0.5) {
+        muv = mxf(4, i.uv2);
+    }
+    let m = textureSample(mask_tex, samp, muv);
+    let c0 = textureSample(tex, samp, mxf(0, i.uv)).rgb;
+    let c1 = textureSample(co1, samp, mxf(1, i.uv)).rgb;
+    let c2 = textureSample(co2, samp, mxf(2, i.uv)).rgb;
+    let c3 = textureSample(co3, samp, mxf(3, i.uv)).rgb;
+    let mc = textureSample(mc_tex, samp, muv);
+    // mask: black = layer 0, red = layer 1, green = layer 2, blue = layer 3
+    var c = mix(mix(mix(c0, c1, m.r), c2, m.g), c3, m.b);
+    c = mix(c, mc.rgb, mc.a * mm.p.y);
+    if (g.params.z < 0.5) {
+        c = vec3<f32>(0.62, 0.62, 0.62);
+    }
+    o.color = vec4<f32>(shade(c, i.normal, i.world, 0.6), 1.0);
+    o.id = i.id;
+    return o;
+}
+
 @fragment fn fs_wire(i: VOut) -> FOut {
     var o: FOut;
     o.color = vec4<f32>(0.02, 0.02, 0.02, 1.0);
@@ -141,11 +214,12 @@ fn shade(base: vec3<f32>, n_in: vec3<f32>, world: vec3<f32>, wrap: f32) -> vec3<
 """
 
 VERTEX_LAYOUT = {
-    "array_stride": 32, "step_mode": "vertex",
+    "array_stride": 40, "step_mode": "vertex",
     "attributes": [
         {"format": "float32x3", "offset": 0, "shader_location": 0},
         {"format": "float32x3", "offset": 12, "shader_location": 1},
         {"format": "float32x2", "offset": 24, "shader_location": 2},
+        {"format": "float32x2", "offset": 32, "shader_location": 7},
     ],
 }
 INSTANCE_DTYPE = np.dtype([("m", "<f4", (3, 4)), ("id", "<u4"), ("pad", "<u4", 3)])
@@ -185,6 +259,12 @@ class Gpu:
             {"binding": 0, "visibility": wgpu.ShaderStage.FRAGMENT, "texture": {"sample_type": "float"}},
             {"binding": 1, "visibility": wgpu.ShaderStage.FRAGMENT, "sampler": {"type": "filtering"}}])
         self.layout = dev.create_pipeline_layout(bind_group_layouts=[self.globals_layout, self.texture_layout])
+        tex_entry = {"visibility": wgpu.ShaderStage.FRAGMENT, "texture": {"sample_type": "float"}}
+        self.multi_layout = dev.create_bind_group_layout(entries=[
+            {"binding": i, **tex_entry} for i in range(5)] + [
+            {"binding": 5, "visibility": wgpu.ShaderStage.FRAGMENT, "buffer": {"type": "uniform"}}])
+        self.layout_multi = dev.create_pipeline_layout(
+            bind_group_layouts=[self.globals_layout, self.texture_layout, self.multi_layout])
         self.sampler_repeat = dev.create_sampler(address_mode_u="repeat", address_mode_v="repeat",
                                                  mag_filter="linear", min_filter="linear", mipmap_filter="linear",
                                                  max_anisotropy=8)
@@ -195,6 +275,10 @@ class Gpu:
             "terrain_plain": dict(vs="vs_terrain", fs="fs_terrain_plain", instanced=False),
             "water": dict(vs="vs_terrain", fs="fs_water", instanced=False, blend=True, depth_write=False),
             "object": dict(vs="vs_object", fs="fs_object", instanced=True),
+            "object_foliage": dict(vs="vs_object", fs="fs_object_foliage", instanced=True),
+            "object_multi": dict(vs="vs_object", fs="fs_object_multi", instanced=True, multi=True),
+            "object_blend": dict(vs="vs_object", fs="fs_object_blend", instanced=True, blend=True,
+                                 depth_write=False),
             "wire": dict(vs="vs_object", fs="fs_wire", instanced=True, topology="line-list"),
         }
         self._pipelines = {}
@@ -209,7 +293,7 @@ class Gpu:
         return p
 
     def _pipeline(self, vs: str, fs: str, *, instanced: bool, blend: bool = False, depth_write: bool = True,
-                  topology: str = "triangle-list", depth_bias: int = 0):
+                  topology: str = "triangle-list", depth_bias: int = 0, multi: bool = False):
         wgpu = self.wgpu
         color = {"format": COLOR_FORMAT}
         if blend:
@@ -218,7 +302,7 @@ class Gpu:
                 "alpha": {"src_factor": "one", "dst_factor": "one-minus-src-alpha", "operation": "add"}}
         buffers = [VERTEX_LAYOUT] + ([INSTANCE_LAYOUT] if instanced else [])
         return self.device.create_render_pipeline(
-            layout=self.layout,
+            layout=self.layout_multi if multi else self.layout,
             vertex={"module": self.shader, "entry_point": vs, "buffers": buffers},
             primitive={"topology": topology, "front_face": "ccw", "cull_mode": "none"},
             depth_stencil={"format": DEPTH_FORMAT, "depth_write_enabled": depth_write,
@@ -355,6 +439,8 @@ class Renderer:
         self._model_radius: dict[int, tuple] = {}
         self._gpu_lods: dict = {}
         self._gpu_tex: dict = {}
+        self._tex_view: dict = {}
+        self._tex_alpha: dict = {}
         self._chunk_tex: dict = {}
         self._targets: dict = {}
         self._globals = None
@@ -471,8 +557,8 @@ class Renderer:
                 u_t = u * ((tex_px - 1.0) / tex_px) + 0.5 / tex_px
             else:
                 u_t = u
-            v = np.empty((n * n + 4 * n, 8), np.float32)
-            g = v[:n * n].reshape(n, n, 8)
+            v = np.zeros((n * n + 4 * n, 10), np.float32)
+            g = v[:n * n].reshape(n, n, 10)
             g[..., 0] = (np.arange(0, CHUNK + 1, step, dtype=np.float32) + i * CHUNK)[None, :] * cell
             g[..., 1] = hh
             g[..., 2] = (np.arange(0, CHUNK + 1, step, dtype=np.float32) + j * CHUNK)[:, None] * cell
@@ -527,7 +613,7 @@ class Renderer:
     def _water(self, cam: Camera):
         sx, sz = self.world.size
         m = 30000.0
-        v = np.zeros((4, 8), np.float32)
+        v = np.zeros((4, 10), np.float32)
         v[:, 0] = [-m, sx + m, -m, sx + m]
         v[:, 2] = [-m, -m, sz + m, sz + m]
         v[:, 4] = 1.0
@@ -544,15 +630,15 @@ class Renderer:
         if boxes or model.missing or not model.lods:
             lo, hi = np.asarray(model.bbox[0], np.float32), np.asarray(model.bbox[1], np.float32)
             v, idx = _box_mesh(lo, hi)
-            sections = [[0, idx.size, "#(argb,8,8,3)color(0.85,0.25,0.75,1.0,co)" if model.missing and not boxes
-                         else "#(argb,8,8,3)color(0.62,0.6,0.56,1.0,co)", 0]]
+            sections = [_plain_section(idx.size, "#(argb,8,8,3)color(0.85,0.25,0.75,1.0,co)"
+                                       if model.missing and not boxes else "#(argb,8,8,3)color(0.62,0.6,0.56,1.0,co)")]
         else:
             lod = model.lods[lod_index]
             v, idx, sections = lod.vertices, lod.indices, lod.sections
         if wire:
             tri = np.asarray(idx).reshape(-1, 3)
             idx = tri[:, [0, 1, 1, 2, 2, 0]].reshape(-1).astype(np.uint32)
-            sections = [[0, idx.size, "", 0]]
+            sections = [_plain_section(idx.size, "")]
         hit = {"vb": gpu.buffer(v, "vertex"), "ib": gpu.buffer(idx, "index"), "sections": sections,
                "triangles": int(np.asarray(idx).size // 3)}
         self._gpu_lods[key] = hit
@@ -563,14 +649,44 @@ class Renderer:
         if key in self._gpu_tex:
             return self._gpu_tex[key]
         group = self.gpu.white_group
+        view = self.gpu.white.create_view()
+        alpha = False
         if path:
             data = self.store.texture(path)
             if data is not None:
                 tex = self.gpu.create_texture(data, self.max_texture_size)
                 if tex is not None:
                     group = self.gpu.texture_group(tex, repeat=True)
+                    view = tex.create_view()
+                    alpha = bool(data.alpha)
         self._gpu_tex[key] = group
+        self._tex_view[key] = view
+        self._tex_alpha[key] = alpha
         return group
+
+    def _multi_groups(self, gl: dict, k: int):
+        """Bind groups (colour map 0; the other layers + transforms) of a multi-material section."""
+        hit = gl.setdefault("multi", {}).get(k)
+        if hit is None:
+            sec = gl["sections"][k]
+            gpu = self.gpu
+            g1 = self._texture_group(sec["co"][0])
+            names = [sec["co"][1], sec["co"][2], sec["co"][3], sec["mask"], sec["mc"]]
+            for nme in names:
+                self._texture_group(nme)
+            u = np.zeros(44, np.float32)
+            for i, xf in enumerate(sec["xf"]):
+                u[8 * i:8 * i + 3] = xf[0:3]
+                u[8 * i + 4:8 * i + 7] = xf[3:6]
+            u[40] = 1.0 if sec["mask_uv2"] else 0.0
+            u[41] = 1.0 if sec["mc"] and self._tex_alpha.get(sec["mc"].lower()) is not None \
+                and not sec["mc"].startswith("#") else 0.0
+            buf = gpu.buffer(u, "uniform")
+            entries = [{"binding": i, "resource": self._tex_view[nme.lower()]} for i, nme in enumerate(names)]
+            entries.append({"binding": 5, "resource": {"buffer": buf, "offset": 0, "size": 176}})
+            g2 = gpu.device.create_bind_group(layout=gpu.multi_layout, entries=entries)
+            hit = gl["multi"][k] = (g1, g2)
+        return hit
 
     def _model_for(self, model_index: int) -> "_cache.GpuModel":
         path = self.world.models[model_index]
@@ -657,8 +773,9 @@ class Renderer:
             draws.append((gl, f, n))
             tris += gl["triangles"] * n
             for sec in gl["sections"]:
-                if sec[2] and sec[2].lower() not in self._gpu_tex:
-                    want_tex.add(sec[2])
+                for t in section_textures(sec):
+                    if t.lower() not in self._gpu_tex:
+                        want_tex.add(t)
         if want_tex and self.use_cache:
             self.store.prewarm(texture_paths=sorted(want_tex))
         stats["objects_drawn"] = int(cand.size)
@@ -749,15 +866,32 @@ class Renderer:
                     current = name
                 rp.set_bind_group(1, group if group is not None else gpu.white_group)
                 rp.draw_indexed(count, 1, first, base, 0)
+        blended = []
         if odraw is not None:
             rp.set_pipeline(gpu.pipeline("object"))
             rp.set_vertex_buffer(1, odraw["instances"])
             for gl, first, n in odraw["draws"]:
                 rp.set_vertex_buffer(0, gl["vb"])
                 rp.set_index_buffer(gl["ib"], "uint32")
-                for start, count, tex, _flags in gl["sections"]:
-                    rp.set_bind_group(1, self._texture_group(tex) if textures else gpu.white_group)
-                    rp.draw_indexed(count, n, start, 0, first)
+                for k, sec in enumerate(gl["sections"]):
+                    if sec["kind"] == "multi" and textures:
+                        g1, g2 = self._multi_groups(gl, k)
+                        rp.set_pipeline(gpu.pipeline("object_multi"))
+                        rp.set_bind_group(1, g1)
+                        rp.set_bind_group(2, g2)
+                        rp.draw_indexed(sec["count"], n, sec["start"], 0, first)
+                        rp.set_pipeline(gpu.pipeline("object"))
+                        continue
+                    tex = sec["texture"] if sec["kind"] == "simple" else sec["co"][0]
+                    rp.set_bind_group(1, self._texture_group(tex))
+                    if sec["foliage"]:
+                        rp.set_pipeline(gpu.pipeline("object_foliage"))
+                        rp.draw_indexed(sec["count"], n, sec["start"], 0, first)
+                        rp.set_pipeline(gpu.pipeline("object"))
+                        continue
+                    rp.draw_indexed(sec["count"], n, sec["start"], 0, first)
+                    if textures and not sec["foliage"] and sec["kind"] == "simple" and self._tex_alpha.get(tex.lower()):
+                        blended.append((gl, sec, first, n))
         if wire_draws is not None:
             rp.set_pipeline(gpu.pipeline("wire"))
             rp.set_vertex_buffer(1, wire_draws["instances"])
@@ -765,7 +899,7 @@ class Renderer:
             for gl, first, n in wire_draws["draws"]:
                 rp.set_vertex_buffer(0, gl["vb"])
                 rp.set_index_buffer(gl["ib"], "uint32")
-                rp.draw_indexed(gl["sections"][0][1], n, 0, 0, first)
+                rp.draw_indexed(gl["sections"][0]["count"], n, 0, 0, first)
         if water:
             wq = self._water(camera)
             rp.set_pipeline(gpu.pipeline("water"))
@@ -773,6 +907,15 @@ class Renderer:
             rp.set_vertex_buffer(0, wq["vb"])
             rp.set_index_buffer(wq["ib"], "uint32")
             rp.draw_indexed(6, 1, 0, 0, 0)
+        if blended:
+            # translucent parts of alpha textures, after everything opaque (no depth write)
+            rp.set_pipeline(gpu.pipeline("object_blend"))
+            rp.set_vertex_buffer(1, odraw["instances"])
+            for gl, sec, first, n in blended:
+                rp.set_vertex_buffer(0, gl["vb"])
+                rp.set_index_buffer(gl["ib"], "uint32")
+                rp.set_bind_group(1, self._texture_group(sec["texture"]))
+                rp.draw_indexed(sec["count"], n, sec["start"], 0, first)
         rp.end()
         gpu.device.queue.submit([enc.finish()])
         self.color_view = views["color"]
@@ -838,6 +981,17 @@ class Renderer:
         return cam
 
 
+def _plain_section(count: int, texture: str) -> dict:
+    return {"start": 0, "count": int(count), "texture": texture, "flags": 0, "kind": "simple", "foliage": False}
+
+
+def section_textures(sec: dict) -> list:
+    """Every texture path a section record needs."""
+    if sec["kind"] == "multi":
+        return [t for t in (*sec["co"], sec["mask"], sec["mc"]) if t]
+    return [sec["texture"]] if sec["texture"] else []
+
+
 def _srgb_to_linear(rgb):
     return [((c + 0.055) / 1.055) ** 2.4 if c > 0.04045 else c / 12.92 for c in rgb]
 
@@ -854,7 +1008,7 @@ def _box_mesh(lo, hi):
         ((0, 0, 1), [(x0, y0, z1), (x1, y0, z1), (x1, y1, z1), (x0, y1, z1)]),
         ((0, 0, -1), [(x0, y0, z0), (x1, y0, z0), (x1, y1, z0), (x0, y1, z0)]),
     ]
-    v = np.zeros((24, 8), np.float32)
+    v = np.zeros((24, 10), np.float32)
     idx = []
     for f, (n, corners) in enumerate(faces):
         for k, c in enumerate(corners):

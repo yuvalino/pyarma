@@ -18,6 +18,7 @@ No engine source and no decompiled code was consulted.
 | [p3d.md](p3d.md) | P3D models: MLOD, ODOL v40-v56 |
 | [wrp.md](wrp.md) | WRP worlds: 8WVR, 1WZD (OPRW: not implemented) |
 | [tb.md](tb.md) | Terrain Builder: .asc, objects.txt, .tml, layers.cfg |
+| [material.md](material.md) | materials, multi-material blending, alpha rules |
 
 Data referred to below lives on the modding drive: `P:\DZ` (extracted DayZ data), `P:\ca`
 (extracted Arma 2 data), `P:\ngs\isoladicapraia` (Capraia terrain project) and the Arma 2

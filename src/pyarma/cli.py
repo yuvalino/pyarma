@@ -131,11 +131,13 @@ def cmd_cache_build(args):
         r = store.prewarm(model_paths=world.models)
         print(f"models: built {r['built']} of {r['jobs']} missing ({time.perf_counter() - t:.1f}s)")
         t = time.perf_counter()
+        from .render.renderer import section_textures
         textures = set()
         for m in world.models:
             gm = store.model(m)
             for lod in gm.lods:
-                textures.update(sec[2] for sec in lod.sections if sec[2])
+                for sec in lod.sections:
+                    textures.update(section_textures(sec))
         r = store.prewarm(texture_paths=sorted(textures))
         print(f"textures: built {r['built']} of {r['jobs']} missing ({time.perf_counter() - t:.1f}s)")
         if store.errors:

@@ -24,7 +24,7 @@ import numpy as np
 __all__ = ["cache_dir", "write_pack", "read_pack", "Satellite", "load_world", "ModelStore",
            "GpuModel", "GpuLod", "TextureData", "CACHE_VERSION"]
 
-CACHE_VERSION = 4
+CACHE_VERSION = 5
 _MAGIC = b"PYARMA1\0"
 
 
@@ -307,7 +307,7 @@ class GpuLod:
     resolution: float
     vertices: np.ndarray          # (N, 8) float32: position, normal, uv
     indices: np.ndarray           # (M,) uint32
-    sections: list                # [start_index, index_count, texture path, flags]
+    sections: list                # dicts, see build_sections()
 
 
 @dataclass
@@ -342,7 +342,55 @@ def procedural_color(path: str):
     return tuple(vals[:4])
 
 
-def _build_model(data: bytes, name: str) -> tuple[dict, dict]:
+def build_sections(lod, fs=None) -> list:
+    """Per-section draw records for a LOD: which triangles, which textures, which shading path.
+
+    ``kind`` is ``"simple"`` (one colour texture) or ``"multi"`` (multi-material: four colour
+    maps blended by a mask).  Materials come from the ODOL-embedded records, or from the
+    .rvmat file (through ``fs``) for MLOD models.  Proxy placeholder triangles are dropped.
+    """
+    from ..core import material as _mat
+    embedded = {m["name"]: m for m in lod.material_info}
+    cache: dict = {}
+
+    def material_of(name: str):
+        if not name:
+            return None
+        if name not in cache:
+            if name in embedded:
+                cache[name] = _mat.from_odol(embedded[name])
+            else:
+                cache[name] = _mat.load_rvmat(name, fs) if fs is not None else None
+        return cache[name]
+
+    secs = []
+    total = int(lod.indices.size)
+    for s in lod.sections:
+        if s.count <= 0:
+            continue
+        mat = material_of(s.material)
+        if not s.texture and mat is None and lod.proxies:
+            continue                    # proxy placeholder triangles: no texture, no material
+        rec = {"start": int(s.start) * 3, "count": int(s.count) * 3, "texture": s.texture, "flags": int(s.flags),
+               "kind": "simple", "foliage": bool(mat and mat.is_foliage), "material": s.material,
+               "shader": mat.shader_name if mat else ""}
+        if mat is not None and mat.is_multi:
+            gens = [mat.texgen(i) for i in range(5)]
+            rec.update(kind="multi", co=[mat.stage(i) for i in range(4)], mask=mat.stage(4), mc=mat.stage(9),
+                       xf=[list(g.u) + list(g.v) for g in gens], mask_uv2=bool(gens[4].second_set))
+        elif not s.texture and mat is not None:
+            # no face texture: fall back to the first colour map among the stages
+            rec["texture"] = next((t for t in mat.stages
+                                   if t.lower().rsplit(".", 1)[0].endswith(("_co", "_ca"))), "")
+        secs.append(rec)
+    covered = sum(r["count"] for r in secs)
+    if not secs or (covered < total * 0.5 and not lod.proxies):
+        secs = [{"start": 0, "count": total, "texture": "", "flags": 0, "kind": "simple", "foliage": False,
+                 "material": "", "shader": ""}]
+    return secs
+
+
+def _build_model(data: bytes, name: str, fs=None) -> tuple[dict, dict]:
     from ..core import p3d
     model = p3d.read_p3d(data, name=name)
     arrays = {}
@@ -356,15 +404,9 @@ def _build_model(data: bytes, name: str) -> tuple[dict, dict]:
             continue
         if lod.triangle_count == 0:
             continue
-        v = np.concatenate([lod.positions, lod.normals, lod.uvs], axis=1).astype(np.float32)
-        secs = []
-        for s in lod.sections:
-            if s.count <= 0:
-                continue
-            secs.append([int(s.start) * 3, int(s.count) * 3, lod.diffuse_texture(s), int(s.flags)])
-        covered = sum(s[1] for s in secs)
-        if not secs or covered < lod.indices.size * 0.5:
-            secs = [[0, int(lod.indices.size), "", 0]]
+        uv2 = lod.uvs2 if lod.uvs2 is not None else lod.uvs
+        v = np.concatenate([lod.positions, lod.normals, lod.uvs, uv2], axis=1).astype(np.float32)
+        secs = build_sections(lod, fs)
         arrays[f"v{n}"] = v
         arrays[f"i{n}"] = lod.indices.reshape(-1).astype(np.uint32)
         lods_meta.append({"key": n, "resolution": float(lod.resolution), "sections": secs})
@@ -508,7 +550,7 @@ class ModelStore:
                 self.stats["model_hits"] += 1
             else:
                 data = self.fs.read(path)
-                meta, arrays = _build_model(data, path)
+                meta, arrays = _build_model(data, path, self.fs)
                 self.stats["model_misses"] += 1
                 if f is not None:
                     write_pack(f, meta, arrays)
@@ -561,7 +603,7 @@ def _worker_build_local(job, fs):
     kind, game_path, out_file, _ = job
     try:
         data = fs.read(game_path)
-        meta, arrays = _build_model(data, game_path) if kind == "model" else _build_texture(data)
+        meta, arrays = _build_model(data, game_path, fs) if kind == "model" else _build_texture(data)
         write_pack(out_file, meta, arrays)
         return game_path, None
     except Exception as e:      # noqa: BLE001

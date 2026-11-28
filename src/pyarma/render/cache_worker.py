@@ -22,7 +22,7 @@ def main() -> int:
     for kind, game_path, out_file in req["jobs"]:
         try:
             data = fs.read(game_path)
-            meta, arrays = _build_model(data, game_path) if kind == "model" else _build_texture(data)
+            meta, arrays = _build_model(data, game_path, fs) if kind == "model" else _build_texture(data)
             write_pack(out_file, meta, arrays)
             out.append([game_path, None])
         except Exception as e:      # noqa: BLE001 - reported to the parent
