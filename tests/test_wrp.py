@@ -6,7 +6,7 @@ import pytest
 from pyarma.core import wrp
 
 
-def build_8wvr(heights, objs, materials=("", "a\\b.rvmat")):
+def build_8wvr(heights, objs, materials=("", "a\\b.rvmat"), magic=b"8WVR"):
     ny, nx = heights.shape
     out = bytearray(magic)
     extra = bytes([0, 0xEF, 0x3F, 1]) if magic == b"1WZD" else b""
@@ -50,10 +50,10 @@ def test_1wzd_synthetic(tmp_path):
     h = np.arange(12, dtype=np.float32).reshape(3, 4)
     m1 = [[1, 0, 0], [0, 1, 0], [0, 0, 1], [5, 6, 7]]
     p = tmp_path / "t.wrp"
-    p.write_bytes(build_8wvr(h, [(m1, 11, "ca\a.p3d"), (m1, 12, "ca\bb.p3d")], magic=b"1WZD"))
+    p.write_bytes(build_8wvr(h, [(m1, 11, "ca/a.p3d"), (m1, 12, "ca/bb.p3d")], magic=b"1WZD"))
     w = wrp.read_wrp(p)
     assert w.meta["format"] == "1WZD"
-    assert w.models == ["ca\a.p3d", "ca\bb.p3d"]
+    assert w.models == ["ca/a.p3d", "ca/bb.p3d"]
     assert w.objects["id"].tolist() == [11, 12]
     np.testing.assert_array_equal(w.positions[1], [5, 6, 7])
 

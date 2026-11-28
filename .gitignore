@@ -18,3 +18,4 @@ cache/
 *.bin
 *.npz
 /out/
+.pytest_last.txt
