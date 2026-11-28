@@ -261,7 +261,14 @@ def _read_lod(buf: bytes, start: int, end: int, ctx: OdolContext, resolution: fl
         if v >= 40:
             r.u32()             # section index
         proxies.append(Proxy(name, tm, seq))
-    ctx.array(r, "<u4")         # sub-skeleton -> skeleton bone map
+    # sub-skeleton -> skeleton bone map.  Documented as "potentially compressed", but the one
+    # file that has a map of 1024+ bytes (a character with 256+ entries) stores it raw.
+    mark = r.pos
+    try:
+        ctx.array(r, "<u4")
+    except P3dError:
+        r.seek(mark)
+        r.skip(4 * _count(r, 1 << 20, "bone map"))
     for _ in range(_count(r, 4096, "bone link")):
         r.skip(4 * _count(r, 64, "bone link item"))
     point_flags = None

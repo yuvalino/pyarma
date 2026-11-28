@@ -510,6 +510,8 @@ class ModelStore:
                 if k in seen or not p or (kind == "texture" and procedural_color(p)):
                     continue
                 seen.add(k)
+                if kind == "texture":
+                    p = self.texture_path(p)
                 f = self._cache_file(kind, p)
                 if f is None:
                     self.errors[p] = "not found"
@@ -564,6 +566,15 @@ class ModelStore:
                         missing=not lods, info=meta)
 
     # ---- textures -------------------------------------------------------------
+    def texture_path(self, path: str) -> str:
+        """Unbinarized models name source images (.tga/.png); the game ships the .paa next to them."""
+        low = path.lower()
+        if low.endswith((".tga", ".png")) and not self.fs.exists(path):
+            alt = path[:-4] + ".paa"
+            if self.fs.exists(alt):
+                return alt
+        return path
+
     def texture(self, path: str) -> TextureData | None:
         key = path.lower()
         if key in self.textures:
@@ -579,6 +590,7 @@ class ModelStore:
             return TextureData("rgba8", 1, 1, [(1, 1, px.tobytes())], alpha=col[3] < 1.0)
         if not path or path.startswith("#"):
             return None
+        path = self.texture_path(path)
         f = self._cache_file("texture", path) if self.use_cache else None
         try:
             if f is not None and f.exists():

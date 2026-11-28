@@ -93,7 +93,8 @@ struct FOut {
 fn shade(base: vec3<f32>, n_in: vec3<f32>, world: vec3<f32>, wrap: f32) -> vec3<f32> {
     var lit = base;
     if (g.params.w < 0.5) {
-        let n = normalize(n_in);
+        // some files store zero-length normals; fall back to "up" instead of NaN
+        let n = normalize(n_in + vec3<f32>(0.0, 1.0e-5, 0.0));
         let d = dot(n, g.sun.xyz);
         // wrap = 1 gives half-lambert (soft, for foliage and two-sided faces)
         let diff = clamp((d + wrap) / (1.0 + wrap), 0.0, 1.0);
