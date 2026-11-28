@@ -412,7 +412,8 @@ class Renderer:
         t = self._targets.get((w, h))
         if t is None:
             wgpu, dev = self.gpu.wgpu, self.gpu.device
-            usage = wgpu.TextureUsage.RENDER_ATTACHMENT | wgpu.TextureUsage.COPY_SRC
+            usage = (wgpu.TextureUsage.RENDER_ATTACHMENT | wgpu.TextureUsage.COPY_SRC
+                     | wgpu.TextureUsage.TEXTURE_BINDING)
             t = {
                 "color": dev.create_texture(size=(w, h, 1), format=COLOR_FORMAT, usage=usage),
                 "id": dev.create_texture(size=(w, h, 1), format=ID_FORMAT, usage=usage),
@@ -424,8 +425,11 @@ class Renderer:
         return t
 
     def _read(self, tex, w: int, h: int, bpp: int, dtype) -> np.ndarray:
+        src = {"texture": tex, "mip_level": 0, "origin": (0, 0, 0)}
+        if dtype is np.float32:
+            src["aspect"] = "depth-only"
         data = self.gpu.device.queue.read_texture(
-            {"texture": tex, "mip_level": 0, "origin": (0, 0, 0)},
+            src,
             {"offset": 0, "bytes_per_row": w * bpp, "rows_per_image": h}, (w, h, 1))
         return np.frombuffer(data, dtype=dtype).reshape(h, w, -1)
 
@@ -686,7 +690,7 @@ class Renderer:
                water: bool = True, boxes: bool = False, sun=None, ambient: float = 0.42, fog: bool = True,
                max_distance: float | None = None, ids: bool = False, depth: bool = False,
                min_pixels: float = 1.5, lod_bias: float = 1.0, textures: bool = True,
-               sky=(0.52, 0.66, 0.85)) -> RenderResult:
+               sky=(0.52, 0.66, 0.85), readback: bool = True) -> RenderResult:
         """Render the current world.  Returns an image plus optional id/depth buffers."""
         if self.world is None:
             raise RuntimeError("no world loaded (call load_world or set_world)")
@@ -709,7 +713,8 @@ class Renderer:
         odraw = self._object_draws(camera, planes, (w, h), max_distance, stats, boxes, min_pixels,
                                    lod_bias) if objects else None
         t3 = time.perf_counter()
-        result = self._draw(w, h, camera, tdraw, odraw, water and terrain, ids, depth, sky, textures)
+        result = self._draw(w, h, camera, tdraw, odraw, water and terrain, ids, depth, sky, textures,
+                            readback=readback)
         t4 = time.perf_counter()
         timings.update(setup=t1 - t0, terrain_prepare=t2 - t1, objects_prepare=t3 - t2, draw_readback=t4 - t3,
                        total=t4 - t0)
@@ -719,7 +724,7 @@ class Renderer:
         return result
 
     def _draw(self, w, h, camera, tdraw, odraw, water, want_ids, want_depth, sky, textures=True,
-              wire_draws=None) -> RenderResult:
+              wire_draws=None, readback: bool = True) -> RenderResult:
         gpu = self.gpu
         target = self._target(w, h)
         views = target["views"]
@@ -772,6 +777,9 @@ class Renderer:
             rp.draw_indexed(6, 1, 0, 0, 0)
         rp.end()
         gpu.device.queue.submit([enc.finish()])
+        self.color_view = views["color"]
+        if not readback:
+            return RenderResult(color=np.zeros((0, 0, 4), np.uint8))
         color = self._read(target["color"], w, h, 4, np.uint8)
         out = RenderResult(color=color)
         if want_ids:
@@ -783,7 +791,8 @@ class Renderer:
     # ---- single model -------------------------------------------------------------
     def render_model(self, path: str, camera: Camera | None = None, size=(1280, 960), *, lod: int = 0,
                      wireframe: bool = False, textures: bool = True, sun=None, ambient: float = 0.5,
-                     ids: bool = False, depth: bool = False, sky=(0.36, 0.38, 0.42)) -> RenderResult:
+                     ids: bool = False, depth: bool = False, sky=(0.36, 0.38, 0.42),
+                     readback: bool = True) -> RenderResult:
         """Render one P3D (game path, OS path, or a path inside a mounted PBO)."""
         t0 = time.perf_counter()
         gpu = self.ensure_gpu()
@@ -809,7 +818,7 @@ class Renderer:
         if wireframe:
             wire = {"instances": ibuf, "draws": [(self._gpu_lod(model, lod, wire=True), 0, 1)]}
         t2 = time.perf_counter()
-        res = self._draw(w, h, camera, None, odraw, False, ids, depth, sky, textures, wire)
+        res = self._draw(w, h, camera, None, odraw, False, ids, depth, sky, textures, wire, readback=readback)
         t3 = time.perf_counter()
         res.timings = {"model_load": t1 - t0, "prepare": t2 - t1, "draw_readback": t3 - t2, "total": t3 - t0}
         res.stats = {"lod": lod, "lods": len(model.lods), "triangles": gl["triangles"],
