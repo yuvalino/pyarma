@@ -282,14 +282,22 @@ def _read_stage(r: BinaryReader, mtype: int) -> tuple:
 def _read_material(r: BinaryReader, ctx: OdolContext) -> dict:
     name = r.asciiz()
     mtype = r.u32()
-    r.skip(6 * 16)              # emissive, ambient, diffuse, forcedDiffuse, specular, specular2
+    cols = r.array("<f4", 24).reshape(6, 4)
+    colors = {k: [float(x) for x in cols[i]] for i, k in enumerate(
+        ("emissive", "ambient", "diffuse", "forced_diffuse", "specular", "slot6"))}
     # DayZ material versions carry an extension block here: 56 bytes in version 16, 104 in version 20
+    extension = b""
     if mtype == 16:
-        r.skip(56)
+        extension = r.bytes(56)
     elif mtype == 20:
-        r.skip(104)
+        extension = r.bytes(104)
     elif mtype > 11:
         raise P3dError(f"unknown embedded material version {mtype} at {r.pos}")
+    dayz = {}
+    if mtype == 20:
+        # the sixth colour slot holds the rvmat's treeColorization[]; the block starts with plantWind[]
+        dayz = {"tree_colorization": colors["slot6"],
+                "plant_wind": [float(x) for x in np.frombuffer(extension, "<f4", 4)]}
     r.f32()                     # specular power
     pixel_shader = r.u32()
     vertex_shader = r.u32()
@@ -319,7 +327,8 @@ def _read_material(r: BinaryReader, ctx: OdolContext) -> dict:
     thermal = _read_stage(r, mtype)[0] if mtype >= 10 else ""   # the thermal stage is not a numbered stage
     return {"name": name, "type": mtype, "pixel_shader": pixel_shader, "vertex_shader": vertex_shader,
             "surface": surface, "render_flags": render_flags, "stages": [t for t, _ in stage_recs],
-            "stage_texgen": [g for _, g in stage_recs], "texgens": texgens, "thermal_stage": thermal}
+            "stage_texgen": [g for _, g in stage_recs], "texgens": texgens, "thermal_stage": thermal,
+            "colors": colors, **dayz}
 
 
 def _read_section(r: BinaryReader, ctx: OdolContext, n_materials: int = 1 << 30) -> dict:

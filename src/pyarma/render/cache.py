@@ -484,6 +484,13 @@ def build_sections(lod, fs=None, binarized: bool | None = None) -> list:
                "clamp": [bool(s.flags & _FLAG_CLAMP_U), bool(s.flags & _FLAG_CLAMP_V)],
                "no_zwrite": bool(mat and mat.flag("NoZWrite")), "additive": bool(mat and mat.flag("AddBlend")),
                "material": s.material, "shader": mat.shader_name if mat else ""}
+        if mat is not None and mat.is_foliage and not multi:
+            # tree shaders: stage 2 is a colour-multiplier + ambient-occlusion map on texgen 2
+            g2 = mat.slot(2)
+            rec["tree"] = {"stage2": mat.stage(2), "xf": g2.row(), "uvset": 1 if g2.second_set else 0,
+                           "adv": mat.pixel_shader in _mat.TREE_ADV_SHADERS,
+                           "trunk": mat.pixel_shader in _mat.TREE_TRUNK_SHADERS,
+                           "colorization": list(mat.tree_colorization) if mat.tree_colorization else None}
         if multi:
             gens = [mat.slot(k) for k in range(5)]       # layer k -> texgen k, mask/macro -> texgen 4
             rec.update(kind="multi", co=[mat.stage(i) for i in range(4)], mask=mat.stage(4), mc=mat.stage(9),

@@ -21,11 +21,16 @@ def _add_fs_args(p):
                    help="largest texture size uploaded (default 1024 for worlds, 4096 for single models); "
                         "smaller is faster on dense scenes")
     p.add_argument("--timings", action="store_true", help="print a timing breakdown")
+    p.add_argument("--no-foliage-colorize", action="store_true",
+                   help="show DayZ tree crowns with their stored (orange/brown) textures instead of the "
+                        "calibrated green approximation")
 
 
 def _session(args, **kw):
     from .render.shots import ShotSession
     root = None if str(args.root).lower() == "none" else args.root
+    if getattr(args, "no_foliage_colorize", False):
+        kw["colorize_foliage"] = False
     if getattr(args, "max_texture", None):
         kw["max_texture_size"] = args.max_texture
     return ShotSession(mounts=args.mount, mount_dirs=args.mount_dir, root=root, use_cache=not args.no_cache, **kw)

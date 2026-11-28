@@ -320,3 +320,87 @@ def test_alpha_modes_render(gpu_session):
     assert 0.02 < cover < 0.6                                        # leaves are cut out, not solid cards
     house = s.object(HOUSE, size=(240, 180), ids=True)
     assert (house.ids == 1).mean() > 0.15
+
+
+# ---- foliage (internal spec: foliage) -------------------------------------------------------
+
+BIRCH = "dz/plants/tree/t_betulapendula_1f.p3d"
+
+
+def test_foliage_colorization_matrix():
+    import colorsys
+    from pyarma.render.renderer import FOLIAGE_TARGET_HUE, foliage_colorization_matrix
+    orange = np.array([0.39, 0.28, 0.06]) ** 2.2
+    m = foliage_colorization_matrix(orange)
+    out = m @ orange
+    assert out[1] > out[0] and out[1] > out[2]
+    assert colorsys.rgb_to_hsv(*np.clip(out, 0, None))[0] * 360 == pytest.approx(FOLIAGE_TARGET_HUE, abs=3)
+    grey = m @ np.array([0.3, 0.3, 0.3])
+    assert grey == pytest.approx([0.255, 0.255, 0.255], abs=1e-3)       # greys stay grey (only darkened)
+    assert foliage_colorization_matrix([0.1, 0.3, 0.05]) is None        # already green: untouched
+    red = foliage_colorization_matrix([0.4, 0.05, 0.08])
+    out = red @ np.array([0.4, 0.05, 0.08])
+    assert out[1] > out[0]
+
+
+def test_dayz_tree_material_parameters():
+    data_path("DZ", "plants", "tree", "t_BetulaPendula_1f.p3d")
+    from pyarma.render.shots import build_fs
+    fs = build_fs()
+    lod = fs.read_model(BIRCH).lods[0]
+    secs = rcache.build_sections(lod, fs)
+    leaves = next(s for s in secs if s["shader"] == "TreeAdv")
+    trunk = next(s for s in secs if s["shader"] == "TreeAdvTrunk")
+    assert leaves["alpha"] == "test" and leaves["foliage"]
+    tree = leaves["tree"]
+    assert tree["adv"] and not tree["trunk"] and trunk["tree"]["trunk"]
+    assert tree["stage2"].lower().endswith(("_mca.paa", "_mc.paa")) and tree["uvset"] == 1   # second UV set
+    assert tree["colorization"] == pytest.approx([-0.08, -15.0, 2.0, 0.0], abs=1e-4)
+    emb = material.from_odol(next(m for m in lod.material_info if m["name"] == leaves["material"]))
+    assert emb.tree_colorization == pytest.approx((-0.08, -15.0, 2.0, 0.0), abs=1e-4)
+    assert emb.plant_wind == pytest.approx((0.05, 0.1, 50.95, 5.5), abs=1e-3)
+    assert set(emb.colors) == {"emissive", "ambient", "diffuse", "forced_diffuse", "specular"}
+    loose = material.load_rvmat(leaves["material"], fs)                  # the rvmat says the same
+    assert loose.tree_colorization == pytest.approx(emb.tree_colorization, abs=1e-4)
+    assert loose.plant_wind == pytest.approx(emb.plant_wind, abs=1e-3)
+    assert loose.slot(2).second_set and loose.stage(2).lower() == emb.stage(2).lower()
+    assert loose.colors["ambient"] == pytest.approx(emb.colors["ambient"], abs=1e-4)
+    # an Arma 2 tree material has no such parameters
+    a2 = fs.read_model("ca/plants_pmc/bush/b_hip2s_pmc.p3d").lods[0]
+    assert all(material.from_odol(m).tree_colorization is None for m in a2.material_info)
+    fs.close()
+
+
+def _crown_mean(res):
+    px = res.color[res.ids == 1][:, :3].astype(np.float64)
+    assert px.shape[0] > 300
+    return px.mean(0)
+
+
+def test_birch_crown_is_green_only_with_colorization(gpu_session):
+    """ChernarusPlus birch: green-dominant with the calibrated colourisation, orange without it."""
+    data_path("DZ", "plants", "tree", "t_BetulaPendula_1f.p3d")
+    from pyarma.render.shots import ShotSession
+    lookat, campos = (0.0, 9.0, 0.0), (10.0, 11.0, -10.0)             # the crown, above the trunk
+    r, g, b = _crown_mean(gpu_session.object(BIRCH, campos=campos, lookat=lookat, fov=25, size=(320, 320), ids=True))
+    assert g > r * 1.1 and g > b * 1.3
+    with ShotSession(fs=gpu_session.fs, eager_gpu=False, colorize_foliage=False) as raw:
+        raw.renderer.gpu = gpu_session.renderer.gpu
+        r2, g2, b2 = _crown_mean(raw.object(BIRCH, campos=campos, lookat=lookat, fov=25, size=(320, 320), ids=True))
+    assert r2 > g2 > b2                                                # the stored texture is orange/yellow
+
+
+def test_arma2_trees_keep_their_foliage(gpu_session, capraia_tb):
+    """Capraia's most common Arma 2 trees still have a crown (soft-alpha leaf textures)."""
+    w = capraia_tb
+    counts = np.bincount(w.objects["model"], minlength=len(w.models))
+    trees = [i for i in np.argsort(-counts) if "/tree/" in w.models[i].lower().replace(chr(92), "/")][:3]
+    assert trees
+    for i in trees:
+        res = gpu_session.object(w.models[i], size=(240, 240), ids=True)
+        cover = (res.ids == 1).mean()
+        assert cover > 0.06, (w.models[i], cover)
+        r, g, b = _crown_mean(res)
+        assert g >= r * 0.8                                            # not recoloured, not washed out
+    bush = gpu_session.object("ca/plants_pmc/bush/b_hip2s_pmc.p3d", size=(240, 180), ids=True)
+    assert (bush.ids == 1).mean() > 0.02

@@ -102,7 +102,7 @@ class ShotSession:
     """Holds one GPU device, one file system and the loaded data across many shots."""
 
     def __init__(self, fs=None, *, mounts=(), mount_dirs=(), root="auto", use_cache: bool = True,
-                 max_texture_size: int = 1024, eager_gpu: bool = True):
+                 max_texture_size: int = 1024, eager_gpu: bool = True, colorize_foliage: bool = True):
         from .renderer import Renderer
         self.t_start = time.perf_counter()
         self._gpu = None
@@ -114,7 +114,8 @@ class ShotSession:
             self._gpu_thread.start()
         self._own_fs = fs is None
         self.fs = fs if fs is not None else build_fs(mounts, mount_dirs, root)
-        self.renderer = Renderer(self.fs, gpu=None, use_cache=use_cache, max_texture_size=max_texture_size)
+        self.renderer = Renderer(self.fs, gpu=None, use_cache=use_cache, max_texture_size=max_texture_size,
+                                 colorize_foliage=colorize_foliage)
         self._world_path = None
 
     def _init_gpu(self):

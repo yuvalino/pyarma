@@ -33,8 +33,10 @@ _BY_NAME = {v.lower(): k for k, v in PIXEL_SHADERS.items()}
 MULTI = 103
 #: Shaders that force a cut-out (alpha test) whatever the texture says.
 ALPHA_TEST_SHADERS = frozenset({1, 3, 58, 60, 61, 107, 108, 109, 114, 115, 116, 117, 120})
-#: Tree/bush shaders among them (the renderer uses a softer cut-out threshold for these).
+#: The tree shader families: classic (Tree...) and advanced (TreeAdv... crown and trunk).
 FOLIAGE_SHADERS = frozenset({107, 108, 109, 112, 114, 115, 116, 117, 118, 119, 120})
+TREE_ADV_SHADERS = frozenset({114, 115, 116, 117, 118, 119})
+TREE_TRUNK_SHADERS = frozenset({116, 117})
 
 #: Material render flags, bit index -> name.
 RENDER_FLAGS = ["AlwaysInShadow", "NoZWrite", "LandShadow", "", "NoColorWrite", "NoAlphaWrite", "AddBlend",
@@ -103,6 +105,12 @@ class Material:
     texgens: list = field(default_factory=list)         # TexGen by index
     render_flags: int = 0
     thermal_stage: str = ""
+    #: emissive / ambient / diffuse / forced_diffuse / specular as RGBA lists (when known).  For the
+    #: TreeAdv family these are shader parameters, not tints.
+    colors: dict = field(default_factory=dict)
+    #: DayZ only: ``treeColorization[]`` and ``plantWind[]`` (None when the material has none)
+    tree_colorization: tuple | None = None
+    plant_wind: tuple | None = None
 
     @property
     def shader_name(self) -> str:
@@ -152,8 +160,13 @@ def from_odol(info: dict) -> Material:
     stages = list(info.get("stages", []))
     idx = list(info.get("stage_texgen", []))
     idx += [min(i, 7) for i in range(len(idx), len(stages))]
+    tc = info.get("tree_colorization")
+    pw = info.get("plant_wind")
     return Material(info.get("name", ""), int(info.get("pixel_shader", 0)), stages, idx, gens,
-                    int(info.get("render_flags", 0)), info.get("thermal_stage", ""))
+                    int(info.get("render_flags", 0)), info.get("thermal_stage", ""),
+                    {k: v for k, v in info.get("colors", {}).items() if k != "slot6"},
+                    tuple(tc) if tc is not None and any(tc) else None,
+                    tuple(pw) if pw is not None and any(pw) else None)
 
 
 def _cfg_texgen(cls) -> TexGen:
@@ -166,6 +179,14 @@ def _cfg_texgen(cls) -> TexGen:
     p = [float(x) for x in t.lookup("pos", [0, 0, 0])]
     d = [float(x) for x in t.lookup("dir", [0, 0, 1])]
     return TexGen(src, (a[0], u[0], p[0]), (a[1], u[1], p[1]), (d[0], d[1]))
+
+
+def _floats(v):
+    try:
+        t = tuple(float(x) for x in v) if isinstance(v, list) and v else None
+    except (TypeError, ValueError):
+        return None
+    return t if t and any(t) else None
 
 
 def from_config(cfg, name: str = "") -> Material:
@@ -202,7 +223,12 @@ def from_config(cfg, name: str = "") -> Material:
     return Material(name, ps, [stages.get(i, ("", 0))[0] for i in range(count)],
                     [stages.get(i, ("", min(i, 7)))[1] for i in range(count)],
                     [gens.get(i, TexGen()) for i in range(ngen)], flags,
-                    str(ti.lookup("texture", "")) if ti is not None else "")
+                    str(ti.lookup("texture", "")) if ti is not None else "",
+                    {k: [float(x) for x in cfg[n]] for k, n in (
+                        ("emissive", "emmisive"), ("ambient", "ambient"), ("diffuse", "diffuse"),
+                        ("forced_diffuse", "forcedDiffuse"), ("specular", "specular"))
+                     if isinstance(cfg.get(n), list)},
+                    _floats(cfg.get("treeColorization")), _floats(cfg.get("plantWind")))
 
 
 def load_rvmat(path: str, fs) -> Material | None:

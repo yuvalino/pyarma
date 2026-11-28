@@ -166,14 +166,38 @@ fn base_colour(i: VOut) -> vec4<f32> {
     return o;
 }
 
-// tree and bush shaders: cut-out with a lower threshold (see docs/formats/material.md)
+fn dither(pos: vec2<f32>) -> f32 {
+    return fract(sin(dot(floor(pos), vec2<f32>(12.9898, 78.233))) * 43758.5453);
+}
+
+// Tree / TreeAdv families.  group(2): co1 = stage 2 (colour multiplier, alpha = ambient occlusion),
+// mm.t[4..5] = texgen 2, mm.p = (stage-2 factor, stage 2 present, colourise, 0),
+// mm.avg[0..2] = rows of the colourisation matrix.
 @fragment fn fs_object_foliage(i: VOut) -> FOut {
     var o: FOut;
-    let c = base_colour(i);
-    if (c.a < 0.16) {
+    let c = textureSample(tex, samp, i.uv);
+    let s2 = textureSample(co1, samp, mxf(2, i));
+    // Alpha test with screen-space noise ("alpha dither"): texels at 0.5 or more always pass,
+    // texels below 0.12 never, in between a noise-dependent share passes.  Binary-alpha leaf
+    // textures behave exactly like a 0.5 test; soft-alpha ones keep partial coverage.
+    let n = dither(i.clip.xy);
+    if (c.a < 0.12 + 0.38 * n * n) {
         discard;
     }
-    o.color = vec4<f32>(shade(c.rgb, i.normal, i.world, 1.0), 1.0);
+    var albedo = c.rgb;
+    var ao = 1.0;
+    if (mm.p.y > 0.5) {
+        albedo = albedo * s2.rgb * mm.p.x;
+        ao = s2.a;
+    }
+    if (mm.p.z > 0.5) {
+        albedo = max(vec3<f32>(dot(mm.avg[0].rgb, albedo), dot(mm.avg[1].rgb, albedo), dot(mm.avg[2].rgb, albedo)),
+                     vec3<f32>(0.0));
+    }
+    if (g.params.z < 0.5) {
+        albedo = vec3<f32>(0.45, 0.55, 0.35);
+    }
+    o.color = vec4<f32>(shade(albedo, i.normal, i.world, 1.0) * mix(0.7, 1.0, ao), 1.0);
     o.id = i.id;
     return o;
 }
@@ -298,7 +322,7 @@ class Gpu:
             "water": dict(vs="vs_terrain", fs="fs_water", instanced=False, blend=True, depth_write=False),
             "object": dict(vs="vs_object", fs="fs_object", instanced=True),
             "object_test": dict(vs="vs_object", fs="fs_object_test", instanced=True),
-            "object_foliage": dict(vs="vs_object", fs="fs_object_foliage", instanced=True),
+            "object_foliage": dict(vs="vs_object", fs="fs_object_foliage", instanced=True, multi=True),
             "object_multi": dict(vs="vs_object", fs="fs_object_multi", instanced=True, multi=True),
             "object_blend": dict(vs="vs_object", fs="fs_object_blend", instanced=True, blend=True,
                                  depth_write=False),
@@ -466,7 +490,8 @@ _GRID_CACHE: dict[int, np.ndarray] = {}
 class Renderer:
     """Renders a world (terrain + objects) or a single model to numpy images."""
 
-    def __init__(self, fs=None, gpu: Gpu | None = None, *, use_cache: bool = True, max_texture_size: int = 1024):
+    def __init__(self, fs=None, gpu: Gpu | None = None, *, use_cache: bool = True, max_texture_size: int = 1024,
+                 colorize_foliage: bool = True):
         if fs is None:
             from ..core.vfs import default_fs
             fs = default_fs()
@@ -486,6 +511,8 @@ class Renderer:
         self._tex: dict = {}
         self._land_tex: dict = {}
         self._land = False
+        #: apply the calibrated stand-in for DayZ's ``treeColorization`` (see docs/formats/material.md)
+        self.colorize_foliage = colorize_foliage
         self._chunk_tex: dict = {}
         self._targets: dict = {}
         self._globals = None
@@ -791,6 +818,39 @@ class Renderer:
             hit = gl["multi"][k] = (g1, g2)
         return hit
 
+    def _tree_group(self, gl: dict, k: int):
+        """Bind group with stage 2 and the parameters of a tree-shader section."""
+        hit = gl.setdefault("tree", {}).get(k)
+        if hit is None:
+            sec = gl["sections"][k]
+            tree = sec["tree"]
+            gpu = self.gpu
+            tex2, data2 = self._texture(tree["stage2"]) if tree["stage2"] else (None, None)
+            white = gpu.white.create_view()
+            u = np.zeros(64, np.float32)
+            u[32:35], u[35], u[36:39] = tree["xf"][0:3], float(tree["uvset"]), tree["xf"][3:6]
+            # TreeAdv: base x stage 2 x 2^2.2 in linear space (mid-grey is neutral); classic: plain product
+            u[40] = 4.5947 if tree["adv"] else 1.0
+            u[41] = 1.0 if tex2 is not None else 0.0
+            matrix = None
+            if self.colorize_foliage and tree["colorization"] and not tree["trunk"]:
+                base = self._texture(sec["texture"])[1]
+                if base is not None:
+                    avg = np.array(_srgb_to_linear(base.avg[:3]))
+                    if data2 is not None:
+                        avg = avg * np.array(_srgb_to_linear(data2.avg[:3])) * u[40]
+                    matrix = foliage_colorization_matrix(avg)
+            if matrix is not None:
+                u[42] = 1.0
+                for r in range(3):
+                    u[48 + 4 * r:51 + 4 * r] = matrix[r]
+            buf = gpu.buffer(u, "uniform")
+            views = [tex2.create_view() if tex2 is not None else white, white, white, white, white]
+            entries = [{"binding": i, "resource": v} for i, v in enumerate(views)]
+            entries.append({"binding": 5, "resource": {"buffer": buf, "offset": 0, "size": 256}})
+            hit = gl["tree"][k] = gpu.device.create_bind_group(layout=gpu.multi_layout, entries=entries)
+        return hit
+
     def _model_for(self, model_index: int) -> "_cache.GpuModel":
         path = self.world.models[model_index]
         m = self.store.model(path)
@@ -988,7 +1048,13 @@ class Renderer:
                     if mode == "blend" or sec.get("no_zwrite"):
                         blended.append((gl, sec, first, n))
                         continue
-                    name = "object" if mode == "opaque" else "object_foliage" if sec.get("foliage") else "object_test"
+                    if sec.get("tree") is not None:
+                        rp.set_pipeline(gpu.pipeline("object_foliage"))
+                        rp.set_bind_group(1, self._texture_group(sec["texture"], sec.get("clamp", (False, False))))
+                        rp.set_bind_group(2, self._tree_group(gl, k))
+                        rp.draw_indexed(sec["count"], n, sec["start"], 0, first)
+                        continue
+                    name = "object" if mode == "opaque" else "object_test"
                     rp.set_pipeline(gpu.pipeline(name))
                     rp.set_bind_group(1, self._texture_group(sec["texture"], sec.get("clamp", (False, False))))
                     rp.draw_indexed(sec["count"], n, sec["start"], 0, first)
@@ -1081,6 +1147,35 @@ class Renderer:
         return cam
 
 
+FOLIAGE_TARGET_HUE = 100.0      # degrees: the green that colourised crowns are turned to
+FOLIAGE_HUE_LIMIT = 80.0        # crowns already greener than this are left alone
+
+
+def foliage_colorization_matrix(avg_linear_rgb):
+    """CALIBRATED APPROXIMATION, not a specified formula.
+
+    DayZ tree materials carry a ``treeColorization`` parameter whose formula is unknown.  Crown
+    textures of such materials are orange/brown; this returns a 3x3 matrix (rows) that rotates
+    the hue of the crown's average colour to ``FOLIAGE_TARGET_HUE`` about the grey axis and
+    darkens it slightly, or None when the crown is already green.  The parameter values
+    themselves are not used.
+    """
+    import colorsys
+    rgb = np.clip(np.asarray(avg_linear_rgb, dtype=np.float64), 1e-6, None)
+    hue = colorsys.rgb_to_hsv(*(rgb / rgb.max()))[0] * 360.0
+    if hue >= FOLIAGE_HUE_LIMIT and hue <= 180.0:
+        return None
+    if hue > 180.0:
+        hue -= 360.0                               # reds just below 0 degrees
+    angle = math.radians(FOLIAGE_TARGET_HUE - hue)
+    c, s_ = math.cos(angle), math.sin(angle)
+    k = np.full((3, 3), 1.0 / 3.0)
+    w = np.array([[0.0, -1.0, 1.0], [1.0, 0.0, -1.0], [-1.0, 1.0, 0.0]]) / math.sqrt(3.0)
+    # rotation about (1,1,1); with RGB as axes a positive angle moves red towards green
+    rot = c * np.eye(3) + (1.0 - c) * k + s_ * w
+    return (rot * 0.85).astype(np.float32)
+
+
 def _plain_section(count: int, texture: str) -> dict:
     return {"start": 0, "count": int(count), "texture": texture, "flags": 0, "kind": "simple", "foliage": False,
             "alpha": "opaque", "clamp": [False, False], "no_zwrite": False}
@@ -1090,7 +1185,10 @@ def section_textures(sec: dict) -> list:
     """Every texture path a section record needs."""
     if sec["kind"] == "multi":
         return [t for t in (*sec["co"], sec["mask"], sec["mc"]) if t]
-    return [sec["texture"]] if sec["texture"] else []
+    out = [sec["texture"]] if sec["texture"] else []
+    if sec.get("tree") and sec["tree"]["stage2"]:
+        out.append(sec["tree"]["stage2"])
+    return out
 
 
 def _srgb_to_linear(rgb):
