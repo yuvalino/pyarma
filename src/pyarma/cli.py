@@ -21,6 +21,9 @@ def _add_fs_args(p):
                    help="largest texture size uploaded (default 1024 for worlds, 4096 for single models); "
                         "smaller is faster on dense scenes")
     p.add_argument("--timings", action="store_true", help="print a timing breakdown")
+    p.add_argument("--world-source", choices=["auto", "wrp", "tb"], default="auto",
+                   help="for a world directory: 'auto' uses its .wrp when present (what the game loads), "
+                        "'tb' the Terrain Builder exports (heightfield.asc, objects.txt)")
     p.add_argument("--no-foliage-colorize", action="store_true",
                    help="show DayZ tree crowns with their stored (orange/brown) textures instead of the "
                         "calibrated green approximation")
@@ -29,6 +32,8 @@ def _add_fs_args(p):
 def _session(args, **kw):
     from .render.shots import ShotSession
     root = None if str(args.root).lower() == "none" else args.root
+    if getattr(args, "world_source", "auto") != "auto":
+        kw["world_source"] = args.world_source
     if getattr(args, "no_foliage_colorize", False):
         kw["colorize_foliage"] = False
     if getattr(args, "max_texture", None):
@@ -129,7 +134,7 @@ def cmd_cache_build(args):
     from .render import cache
     with _session(args, eager_gpu=False) as s:
         t = time.perf_counter()
-        world = cache.load_world(args.world)
+        world = cache.load_world(args.world, source=args.world_source)
         print(f"world: {len(world.objects)} objects, {len(world.models)} models ({time.perf_counter() - t:.1f}s)")
         sat = world.meta.get("satellite")
         if sat:

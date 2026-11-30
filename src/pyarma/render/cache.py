@@ -148,9 +148,24 @@ def read_pack(path, select=None):
 # world
 # --------------------------------------------------------------------------
 
-def _world_sources(path: Path) -> list[Path]:
+def find_wrp(directory: Path):
+    """The world file of a terrain project directory, if it has one (``<dir>\\<name>.wrp``)."""
+    cands = sorted(directory.glob("*.wrp"))
+    if not cands:
+        return None
+    named = [c for c in cands if c.stem.lower() == directory.name.lower()]
+    return named[0] if named else cands[0]
+
+
+def _world_sources(path: Path, source: str = "auto") -> list[Path]:
     if path.is_file():
         return [path]
+    if source != "tb":
+        wrp = find_wrp(path)
+        if wrp is not None:
+            return [wrp]
+        if source == "wrp":
+            return []
     d = path
     if not (d / "heightfield.asc").exists() and (d / "source" / "heightfield.asc").exists():
         d = d / "source"
@@ -212,8 +227,13 @@ def _load_index(d: Path, world):
         return None
 
 
-def load_world(path, *, use_cache: bool = True):
+def load_world(path, *, use_cache: bool = True, source: str = "auto"):
     """Load a WRP or Terrain Builder project as a ``World``, through the cache.
+
+    For a directory, ``source`` chooses what is read: ``"auto"`` (default) uses the directory's
+    ``.wrp`` when there is one - that is what the game loads - and the Terrain Builder exports
+    (heightfield.asc, objects.txt, template libraries) otherwise; ``"tb"`` forces the Terrain
+    Builder exports; ``"wrp"`` requires a world file.
 
     Warm loads memory-map the heightfield, normals and object table instead of
     re-parsing the sources.  ``world.meta["normals"]`` holds int8 normals and
@@ -222,9 +242,12 @@ def load_world(path, *, use_cache: bool = True):
     from ..core.world import OBJECT_DTYPE, World
 
     path = Path(path)
-    sources = _world_sources(path)
+    if source not in ("auto", "wrp", "tb"):
+        raise ValueError(f"unknown world source {source!r}")
+    sources = _world_sources(path, source)
     if not sources:
         raise FileNotFoundError(f"no world found at {path}")
+    world_file = sources[0] if len(sources) == 1 and sources[0].suffix.lower() == ".wrp" else None
     key = _key("world", [_file_stamp(s) for s in sources])
     d = cache_dir() / f"world_{key}"
     meta_file = d / "meta.json"
@@ -240,9 +263,9 @@ def load_world(path, *, use_cache: bool = True):
             world.material_index = np.load(d / "material_index.npy", mmap_mode="r")
         world.meta["index"] = _load_index(d, world)
     else:
-        if path.is_file():
+        if world_file is not None:
             from ..core import wrp
-            world = wrp.read_wrp(path)
+            world = wrp.read_wrp(world_file)
         else:
             from ..core import tb
             world = tb.load_project(path)

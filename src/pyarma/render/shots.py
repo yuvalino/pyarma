@@ -102,7 +102,8 @@ class ShotSession:
     """Holds one GPU device, one file system and the loaded data across many shots."""
 
     def __init__(self, fs=None, *, mounts=(), mount_dirs=(), root="auto", use_cache: bool = True,
-                 max_texture_size: int = 1024, eager_gpu: bool = True, colorize_foliage: bool = True):
+                 max_texture_size: int = 1024, eager_gpu: bool = True, colorize_foliage: bool = True,
+                 world_source: str = "auto"):
         from .renderer import Renderer
         self.t_start = time.perf_counter()
         self._gpu = None
@@ -117,6 +118,8 @@ class ShotSession:
         self.renderer = Renderer(self.fs, gpu=None, use_cache=use_cache, max_texture_size=max_texture_size,
                                  colorize_foliage=colorize_foliage)
         self._world_path = None
+        #: which files a world *directory* is loaded from: "auto" (its .wrp if present), "tb", "wrp"
+        self.world_source = world_source
 
     def _init_gpu(self):
         try:
@@ -151,10 +154,10 @@ class ShotSession:
 
     # ---- shots ------------------------------------------------------------------
     def _world(self, world):
-        key = os.path.normcase(os.path.abspath(str(world)))
+        key = (os.path.normcase(os.path.abspath(str(world))), self.world_source)
         if key != self._world_path:
             t = time.perf_counter()
-            self.renderer.load_world(world)
+            self.renderer.load_world(world, source=self.world_source)
             self.timings["world_load"] = time.perf_counter() - t
             self._world_path = key
 

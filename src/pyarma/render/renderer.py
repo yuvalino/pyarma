@@ -589,8 +589,8 @@ class Renderer:
                 lo[j, i], hi[j, i] = blk.min(), blk.max()
         self._chunk_bounds = (lo, hi)
 
-    def load_world(self, path, satellite="auto") -> None:
-        self.set_world(_cache.load_world(path, use_cache=self.use_cache), satellite)
+    def load_world(self, path, satellite="auto", source: str = "auto") -> None:
+        self.set_world(_cache.load_world(path, use_cache=self.use_cache, source=source), satellite)
 
     # ---- render targets ---------------------------------------------------------
     def _target(self, w: int, h: int):

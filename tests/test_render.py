@@ -214,8 +214,8 @@ def test_capraia_shot_is_deterministic(session, capraia, tmp_path):
 
 
 def test_world_cache_matches_direct_load(capraia_dir, capraia_tb):
-    cached = rcache.load_world(capraia_dir)
-    again = rcache.load_world(capraia_dir)            # second call is served from the cache
+    cached = rcache.load_world(capraia_dir, source="tb")
+    again = rcache.load_world(capraia_dir, source="tb")   # second call is served from the cache
     for w in (cached, again):
         assert len(w.objects) == len(capraia_tb.objects) == 188323
         assert w.models == capraia_tb.models
@@ -225,14 +225,31 @@ def test_world_cache_matches_direct_load(capraia_dir, capraia_tb):
         assert w.meta["normals"].shape == (1024, 1024, 3)
 
 
-def test_wrp_world_renders_like_tb_project(session, capraia_dir):
-    """The exported WRP and the Terrain Builder sources describe the same place."""
-    wrp_path = data_path("ngs", "isoladicapraia", "isoladicapraia.wrp")
+def test_world_directory_prefers_its_wrp(session, capraia_dir, capraia_wrp):
+    """A project directory is loaded from its .wrp (what the game uses); TB exports on request."""
+    from pyarma.render.shots import ShotSession
+    auto = rcache.load_world(capraia_dir)
+    assert auto.meta["format"] in ("8WVR", "1WZD")
+    assert len(auto.objects) == len(capraia_wrp.objects)
+    assert np.array_equal(np.asarray(auto.objects["transform"][::997]), capraia_wrp.objects["transform"][::997])
+    assert auto.meta["satellite"].lower().endswith("satellite.bmp")
+    tb_world = rcache.load_world(capraia_dir, source="tb")
+    assert "format" not in tb_world.meta and tb_world.meta.get("xll") == 200000.0
+    assert rcache.find_wrp(capraia_dir).name.lower() == "isoladicapraia.wrp"
+    assert rcache.find_wrp(capraia_dir / "source") is None
+    assert "format" not in rcache.load_world(capraia_dir / "source").meta     # no .wrp there: TB exports
+    with pytest.raises(FileNotFoundError):
+        rcache.load_world(capraia_dir / "source", source="wrp")
+    with pytest.raises(ValueError):
+        rcache.load_world(capraia_dir, source="nope")
+    # both sources describe the same place
     a = session.area(str(capraia_dir), CASTLE, 150.0, cam="top", size=(320, 240))
-    b = session.area(str(wrp_path), CASTLE, 150.0, cam="top", size=(320, 240))
+    with ShotSession(fs=session.fs, eager_gpu=False, world_source="tb") as tb_session:
+        tb_session.renderer.gpu = session.renderer.gpu
+        b = tb_session.area(str(capraia_dir), CASTLE, 150.0, cam="top", size=(320, 240))
+        assert "format" not in tb_session.renderer.world.meta
     _not_blank(b.color)
     assert np.abs(a.color.astype(int) - b.color.astype(int)).mean() < 6.0
-    session._world(str(capraia_dir))
 
 
 # ---- model renders -----------------------------------------------------------------------
