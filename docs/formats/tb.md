@@ -23,10 +23,12 @@ One object per line: `"name";x;y;yaw;pitch;roll;scale;z;` (+ one more field, alw
 | scale | uniform scale | matches the WRP row lengths |
 | z | height of the model's own y = 0 plane above the terrain | see below |
 
-Relation to WRP positions: `wrp.y = terrain(x, z) + z + BoundingCenter.y * scale`, with the
-template's `BoundingCenter`.  With bilinear terrain interpolation the median error against the
-exported WRP is 8 cm (95th percentile 46 cm); the exact interpolation Terrain Builder uses on
-slopes was not determined (splitting cells into triangles along either diagonal fits no better).
+Relation to WRP positions: `z` is the height of the model's **origin** above the ground **under that
+origin** (not under x/y, which is the bounding centre): `origin = (x, y) - (BoundingCenter * M).xz`,
+`origin.y = terrain(origin) + z`, and the WRP position is `origin + BoundingCenter * M`.  Templates with
+`<AutoCenter>0</AutoCenter>` are placed by the origin itself (their BoundingCenter is only the middle of
+the box).  Verified on Capraia: all 188,323 rows against the original release (99.9 % within 7 mm) and
+191,090 rows against a fresh Terrain Builder export (within 1.5 cm).
 
 ## .tml template libraries
 

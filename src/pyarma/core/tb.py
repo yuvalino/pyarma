@@ -280,14 +280,18 @@ def load_project(directory, *, objects: bool = True) -> World:
         objs["transform"][:, :3, :] = euler_to_matrix(tb.yaw, tb.pitch, tb.roll, tb.scale)
         objs["transform"][:, 3, 0] = x
         objs["transform"][:, 3, 2] = z
-        # Terrain Builder positions are the x/z of the model's bounding centre; the
-        # relative height puts the model's own y=0 plane at terrain + z.  Adding the
-        # template's BoundingCenter.y therefore gives the same centre-space matrix
-        # a WRP stores (checked against the exported Capraia WRP: x/z identical,
-        # y within a few cm, see docs/formats/tb.md).
-        center_y = np.array([(templates[n.lower()].bounding_center or (0, 0, 0))[1]
-                             if n.lower() in templates else 0.0 for n in tb.names], dtype=np.float64)
-        objs["transform"][:, 3, 1] = world.height_at(x, z) + tb.z + center_y[tb.name_index] * tb.scale
+        # Terrain Builder positions are the x/z of the model's bounding centre, and the relative
+        # height is the height of the model's ORIGIN above the ground under that origin (exact
+        # against the original Capraia release and against exported WRPs, see docs/formats/tb.md).
+        # Templates with AutoCenter 0 are placed by the origin itself.
+        def centre(n):
+            t = templates.get(n.lower())
+            if t is None or t.bounding_center is None or t.extra.get("AutoCenter") == "0" or t.bounding_center[0] == -999:
+                return (0.0, 0.0, 0.0)
+            return t.bounding_center
+        c = np.array([centre(n) for n in tb.names], dtype=np.float64).reshape(-1, 3)[tb.name_index]
+        d = np.einsum("nj,njk->nk", c, objs["transform"][:, :3, :].astype(np.float64))
+        objs["transform"][:, 3, 1] = world.height_at(x - d[:, 0], z - d[:, 2]) + tb.z + d[:, 1]
         world.models = models
         world.objects = objs
         world.meta["template_names"] = tb.names
