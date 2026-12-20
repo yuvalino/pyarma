@@ -3,13 +3,27 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [project]
-name = "pyarma"
+name = "arma"
 version = "0.1.0"
 description = "Clean-room Python readers for Real Virtuality (Arma 2 / DayZ) file formats, plus a headless terrain renderer"
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "TBD" }
 dependencies = ["numpy>=1.26"]
+authors = [{ name = "yuvalino" }]
+keywords = ["arma", "dayz", "real virtuality", "p3d", "wrp", "pbo", "paa", "terrain", "renderer", "mcp"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Topic :: Games/Entertainment",
+    "Topic :: Multimedia :: Graphics :: 3D Rendering",
+]
+
+[project.urls]
+Homepage = "https://github.com/yuvalino/pyarma"
+Source = "https://github.com/yuvalino/pyarma"
+Issues = "https://github.com/yuvalino/pyarma/issues"
 
 [project.optional-dependencies]
 render = ["wgpu>=0.19", "pillow>=10", "glfw", "rendercanvas"]
@@ -24,6 +38,9 @@ pyarma-mcp = "pyarma.mcp.server:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/pyarma"]
+
+[tool.hatch.build.targets.sdist]
+include = ["src", "tests", "docs/formats", "README.md", "LICENSE", "pyproject.toml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

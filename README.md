@@ -1,4 +1,4 @@
-<p align="center"><img src="docs/pyarma-logo.png" alt="pyarma" width="240"></p>
+<p align="center"><img src="https://raw.githubusercontent.com/yuvalino/pyarma/main/docs/pyarma-logo.png" alt="pyarma" width="240"></p>
 
 <h1 align="center">pyarma</h1>
 
@@ -7,12 +7,11 @@ plus a lightweight headless renderer that turns areas of a terrain - or single m
 
 * `pyarma.core` - pure Python + numpy, no GPU.  Reusable by other tools.
 * `pyarma.render` - offscreen wgpu renderer, screenshot API/CLI and two viewers
-  (optional: `pip install pyarma[render]`).
+  (optional: `pip install arma[render]`).
 
-No engine source or decompiled code was used; see [docs/formats](docs/formats/README.md) for where
-every format fact comes from.  License: TBD (see `LICENSE`).
+License: TBD (see `LICENSE`).
 
-![Capraia overview](examples/capraia_overview.png)
+![Capraia overview](https://raw.githubusercontent.com/yuvalino/pyarma/main/examples/capraia_overview.png)
 
 ## Install
 

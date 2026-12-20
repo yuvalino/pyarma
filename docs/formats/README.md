@@ -9,7 +9,6 @@ pyarma is a clean-room implementation.  Every fact used by the readers comes fro
   read;
 * **general** - well known public algorithms (S3TC/DXT block layout, LZO1X stream format).
 
-No engine source and no decompiled code was consulted.
 
 | File | Formats |
 |---|---|
