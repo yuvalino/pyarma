@@ -4,7 +4,7 @@ import struct
 import numpy as np
 import pytest
 
-from conftest import data_path
+from conftest import DATA_ROOT, data_path
 from pyarma.core import p3d
 from pyarma.core.io import lzo1x_compress_literal
 

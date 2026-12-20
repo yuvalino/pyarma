@@ -5,6 +5,8 @@ pyarma is a clean-room implementation.  Every fact used by the readers comes fro
 * **wiki** - the public Bohemia Interactive community wiki, read through Wayback Machine
   snapshots: `https://web.archive.org/web/2024/https://community.bistudio.com/wiki/<Page>`;
 * **observed** - looking at real data files (hex dumps, counts, round trips);
+* **black box** - running a third-party tool and using only its output; its code was never
+  read;
 * **general** - well known public algorithms (S3TC/DXT block layout, LZO1X stream format).
 
 No engine source and no decompiled code was consulted.

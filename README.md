@@ -107,4 +107,6 @@ shot takes about 1 s per process, a Capraia terrain shot about 1.3 s, and batch 
 .venv\Scripts\python -m pytest
 ```
 
-Synthetic tests always run. Real-data tests look under `PYARMA_DATA_ROOT` (default `P:\`) and skip when files are missing; `tools/commit.sh` runs the suite and refuses to commit when it fails.
+Synthetic tests always run.  Real-data tests look under `PYARMA_DATA_ROOT` (default `P:\`) and skip
+when files are missing; tests that read the original game's PBOs look under `PYARMA_A2_ROOT`.
+`tools/commit.sh` runs the suite and refuses to commit when it fails.

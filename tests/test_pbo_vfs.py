@@ -4,7 +4,7 @@ import struct
 
 import pytest
 
-from conftest import A2_ROOT
+from conftest import A2_ROOT, data_path
 from pyarma.core import pbo, vfs
 from pyarma.core.io import lzss_compress
 
@@ -256,13 +256,42 @@ def test_typed_loaders_and_config_include(tmp_path):
     assert "A" in config.parse(files["config.cpp"][0])
 
 
-# ---- real data + black-box cross-checks -----------------------------------------
+# ---- real data -------------------------------------------------------------------
 
 def _oa_pbo(*parts):
     p = A2_ROOT.joinpath(*parts)
     if not p.exists():
         pytest.skip(f"game PBO not available: {p}")
     return p
+
+
+def test_oa_desert_pbo_prefix_and_config():
+    path = _oa_pbo("Expansion", "Addons", "desert_e.pbo")
+    b = pbo.Pbo(path)
+    assert b.prefix == "ca\\desert_e"
+    cfg = b.read("config.bin")
+    assert cfg[:4] == b"\0raP"
+    from pyarma.core import config
+    assert "CfgPatches" in config.parse(cfg)
+    b.close()
+
+
+def test_oa_plants_pmc_pbo_matches_extracted_copy():
+    path = _oa_pbo("Common", "PLANTS_PMC.PBO")
+    fs = vfs.FileSystem()
+    bank = fs.mount(path)
+    assert bank.prefix == "ca\\plants_pmc"
+    game_path = "ca\\plants_pmc\\bush\\b_hip2s_pmc.p3d"
+    assert fs.exists(game_path)
+    data = fs.read("\\CA/Plants_PMC\\bush\\B_hip2s_pmc.p3d")
+    assert data[:4] == b"ODOL"
+    extracted = data_path("ca", "plants_pmc", "bush", "b_hip2s_pmc.p3d")
+    assert data == extracted.read_bytes()
+    m = fs.read_model(game_path)
+    assert m.version == 50 and m.lods[0].triangle_count == 5147
+    tex = m.lods[0].sections[0].texture
+    assert fs.read_texture(tex).width >= 64               # the texture resolves inside the same PBO
+    fs.close()
 
 
 def test_oa_encrypted_pbo_is_skipped_gracefully(tmp_path):
