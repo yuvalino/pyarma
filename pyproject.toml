@@ -14,10 +14,13 @@ dependencies = ["numpy>=1.26"]
 [project.optional-dependencies]
 render = ["wgpu>=0.19", "pillow>=10", "glfw", "rendercanvas"]
 lzo = ["python-lzo"]
+mcp = ["mcp>=1.2", "wgpu>=0.19", "pillow>=10"]
+shim = ["vwin"]
 dev = ["pytest>=8", "pillow>=10"]
 
 [project.scripts]
 pyarma = "pyarma.cli:main"
+pyarma-mcp = "pyarma.mcp.server:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/pyarma"]
