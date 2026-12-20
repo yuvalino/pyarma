@@ -1,0 +1,373 @@
+{
+  "note": "Generated on 2026-12-19 by a development version of pyarma.buldozer that let the background viewer be active during loads and model swaps (today: BuldozerConfig.allow_focus=True) and that also corrected the mouse pointer itself; that pointer code has since been removed. The pictures have not been regenerated with the current defaults.",
+  "generated": "2026-12-19 16:58:30",
+  "viewer": "D:\\Program Files (x86)\\Steam\\steamapps\\common\\DayZ\\DayZDiag_x64.exe",
+  "background": true,
+  "total_seconds": 116.6,
+  "timings": {
+    "model_link_ready_seconds": 2.56,
+    "first_model_seconds": 2.86,
+    "model_swap_seconds": [
+      0.08,
+      0.05,
+      0.33,
+      0.39,
+      0.12,
+      0.36
+    ],
+    "model_link_disturbance": {
+      "background": true,
+      "focus_grabs": [
+        [
+          0.156,
+          0.0,
+          "attach"
+        ],
+        [
+          0.578,
+          0.0,
+          "attach"
+        ],
+        [
+          2.234,
+          0.0,
+          "attach"
+        ]
+      ],
+      "pointer_moves_undone": 0,
+      "restore_failures": 0,
+      "stalls": 0,
+      "refocus": 4,
+      "awake_seconds": 20.16
+    },
+    "model_part_seconds": 34.4,
+    "read_world_seconds": 1.55,
+    "terrain_link_ready_seconds": 2.3,
+    "pipe_handshake_seconds": 2.23,
+    "load_world": {
+      "config": "ChernarusPlus",
+      "region": [
+        5844.0,
+        7444.0,
+        6356.0,
+        7956.0
+      ],
+      "objects": 3705,
+      "models": 395,
+      "textures": 0,
+      "grid": [
+        2048,
+        2048
+      ],
+      "cell_size": 7.5,
+      "send_seconds": 2.84,
+      "object_seconds": 0.12,
+      "viewer_seconds": 2.31
+    },
+    "viewer_events_seen": [
+      "CameraMoved",
+      "ViewerVersion"
+    ],
+    "viewer_version": 5,
+    "second_viewer_ready_seconds": 2.97,
+    "second_viewer_disturbance": {
+      "background": true,
+      "focus_grabs": [
+        [
+          0.188,
+          0.0,
+          "key"
+        ],
+        [
+          0.641,
+          0.0,
+          "attach"
+        ],
+        [
+          2.625,
+          0.0,
+          "key"
+        ]
+      ],
+      "pointer_moves_undone": 0,
+      "restore_failures": 0,
+      "stalls": 0,
+      "refocus": 1,
+      "awake_seconds": 9.05
+    },
+    "terrain_link_disturbance": {
+      "background": true,
+      "focus_grabs": [
+        [
+          0.156,
+          0.0,
+          "attach"
+        ],
+        [
+          2.219,
+          0.015,
+          "attach"
+        ],
+        [
+          75.281,
+          0.0,
+          "key"
+        ]
+      ],
+      "pointer_moves_undone": 6,
+      "restore_failures": 1,
+      "stalls": 0,
+      "refocus": 6,
+      "awake_seconds": 7.38
+    },
+    "terrain_part_seconds": 82.2
+  },
+  "images": [
+    {
+      "file": "01_model_first_frame.png",
+      "title": "A vanilla model in the viewer",
+      "caption": "The viewer was started in model mode in the background and sent house_1w01.p3d through shared memory; this is its window captured with PrintWindow while invisible and off the task bar.",
+      "api": [
+        "ObjectLink(cfg).launch()",
+        "wait_ready()",
+        "show('dz\\\\structures\\\\residential\\\\houses\\\\house_1w01.p3d')",
+        "screenshot(stable=True)"
+      ],
+      "seconds": 8.12,
+      "capture_method": "print"
+    },
+    {
+      "file": "02_model_gallery.png",
+      "title": "Swapping models",
+      "caption": "Six vanilla models shown one after another in the same viewer; each swap returns when the viewer reports the model on screen.",
+      "api": [
+        "show(path) for each model",
+        "screenshot(stable=True)",
+        "capture.contact_sheet(frames, 3, labels)"
+      ],
+      "seconds": 4.94
+    },
+    {
+      "file": "03_controller_sweep.png",
+      "title": "Animation controllers",
+      "caption": "The garage's door controllers, read from the binarized model's own animation table (doors1, doors2, doorstwin1, doorstwin2, doorstwin3, doorstwin4), swept from closed to open.",
+      "api": [
+        "link.controllers",
+        "set_controller(name, value)",
+        "screenshot(stable=True)"
+      ],
+      "seconds": 3.3,
+      "controllers": {
+        "doors1": {
+          "min": 0.0,
+          "max": 1.0,
+          "animations": [
+            "Doors1"
+          ]
+        },
+        "doors2": {
+          "min": 0.0,
+          "max": 1.0,
+          "animations": [
+            "Doors2"
+          ]
+        },
+        "doorstwin1": {
+          "min": 0.0,
+          "max": 1.0,
+          "animations": [
+            "Doors3",
+            "Doors4"
+          ]
+        },
+        "doorstwin2": {
+          "min": 0.0,
+          "max": 1.0,
+          "animations": [
+            "Doors5",
+            "Doors6"
+          ]
+        },
+        "doorstwin3": {
+          "min": 0.0,
+          "max": 1.0,
+          "animations": [
+            "Doors7",
+            "Doors8"
+          ]
+        },
+        "doorstwin4": {
+          "min": 0.0,
+          "max": 1.0,
+          "animations": [
+            "Doors9",
+            "Doors10"
+          ]
+        }
+      }
+    },
+    {
+      "file": "04_time_of_day.png",
+      "title": "Time of day",
+      "caption": "The same house from 06:00 to 18:00; the labels are the time the viewer reports back.  Night is refused: without a landscape the viewer crashes when the sun is down.",
+      "api": [
+        "set_environment(time='HH:00')",
+        "environment().clock"
+      ],
+      "seconds": 4.92
+    },
+    {
+      "file": "05_weather.png",
+      "title": "Weather and exposure",
+      "caption": "Overcast, fog and eye accommodation set one at a time at noon.",
+      "api": [
+        "set_environment(overcast=, fog=, eye_accom=)"
+      ],
+      "seconds": 7.25
+    },
+    {
+      "file": "06_recording_doors.gif",
+      "title": "A short recording",
+      "caption": "42 frames over 4.2 s while the garage doors open, written as a GIF (ffmpeg is not installed; an MP4 is written when it is).",
+      "api": [
+        "rec = link.recorder(fps=10, max_size=640).start()",
+        "set_controller(...)",
+        "rec.stop().save(path)"
+      ],
+      "seconds": 5.22,
+      "frames": 42
+    },
+    {
+      "file": "07_recording_sheet.png",
+      "title": "The recording as a frame sheet",
+      "caption": "Eight frames spread over the recording, labelled with their capture time.",
+      "api": [
+        "Recording.sheet(8, 4)"
+      ],
+      "seconds": 0.0
+    },
+    {
+      "file": "08_terrain_region.png",
+      "title": "A region of ChernarusPlus over the pipe link",
+      "caption": "The whole 2048 x 2048 heightfield and the 3705 objects of a 512 m square around Stary Sobor, sent as records over the viewer's pipes.  Objects stand at their real heights; the ground surface itself is not drawn by the retail viewer over this link, so they appear to float.",
+      "api": [
+        "TerrainLink(cfg).launch()",
+        "wait_ready()",
+        "load_world(world, 'ChernarusPlus', region=...)",
+        "set_camera((6100, 7700))",
+        "screenshot(stable=True)"
+      ],
+      "seconds": 16.27,
+      "config": "ChernarusPlus",
+      "region": [
+        5844.0,
+        7444.0,
+        6356.0,
+        7956.0
+      ],
+      "objects": 3705,
+      "models": 395,
+      "textures": 0,
+      "grid": [
+        2048,
+        2048
+      ],
+      "cell_size": 7.5,
+      "send_seconds": 2.84,
+      "object_seconds": 0.12,
+      "viewer_seconds": 2.31
+    },
+    {
+      "file": "09_terrain_camera.png",
+      "title": "Moving the camera",
+      "caption": "Four cursor positions inside the loaded region.  Only x and z can be set: the viewer keeps its own height above ground and its own orientation.",
+      "api": [
+        "set_camera((x, z))"
+      ],
+      "seconds": 5.22
+    },
+    {
+      "file": "10_object_edits.png",
+      "title": "Creating, moving and destroying an object",
+      "caption": "A house is created above the village, moved and removed again.  The viewer's cursor jumps to an object that is created or moved (it is not the foreground window), which is why the view changes with each edit.",
+      "api": [
+        "create_object(id, model, (x, y, z))",
+        "move_objects([(id, transform)])",
+        "destroy_object(id, position)"
+      ],
+      "seconds": 35.02
+    },
+    {
+      "file": "11_height_edit.png",
+      "title": "Editing heights",
+      "caption": "A 180 m square of height samples is pushed 30 m below sea level; the cursor, which rides on the ground, ends up under water.  The landscape was then saved by the viewer and read back with pyarma to confirm the edit (see the numbers in this entry).",
+      "api": [
+        "set_heights([(x, z, y), ...])",
+        "export(path)",
+        "pyarma.core.wrp.read_wrp(path)"
+      ],
+      "seconds": 10.42,
+      "exported_bytes": 25537319,
+      "exported_grid": [
+        2048,
+        2048
+      ],
+      "exported_objects": 3705,
+      "edited_height_read_back": -30.0,
+      "untouched_height_matches": true
+    },
+    {
+      "file": "12_two_viewers.png",
+      "title": "Two viewers at once",
+      "caption": "A second viewer was started while the first was still running; each link has its own process, profile folder, message window and lock.",
+      "api": [
+        "TerrainLink(cfg)",
+        "ObjectLink(cfg)"
+      ],
+      "seconds": 9.95,
+      "profiles": [
+        "P:\\Buldozer_pyarma_1",
+        "P:\\Buldozer_pyarma_2"
+      ]
+    },
+    {
+      "file": "13_default_mode_two_viewers.png",
+      "title": "The default background mode (viewer never active)",
+      "caption": "Two viewers started with the final code and default settings: pyarma never gives them focus and never touches the mouse. The pointer was not moved by the viewers (0 jumps, clip rectangle unchanged), but the terrain viewer shows the loaded objects as untextured boxes.",
+      "api": [
+        "BuldozerConfig.detect()  # background=True, allow_focus=False",
+        "TerrainLink.load_world(...)",
+        "ObjectLink.show(...)",
+        "link.disturbance()"
+      ],
+      "seconds": 0,
+      "disturbance": {
+        "terrain": {
+          "background": true,
+          "focus_grabs": [
+            [
+              0.141,
+              0.0
+            ]
+          ],
+          "restore_failures": 325,
+          "pointer_jumps_seen": 0,
+          "pointer_clip_changes_seen": 0,
+          "refocus_cleared": 1,
+          "stalls": 0,
+          "awake_seconds": 0.0
+        },
+        "model": {
+          "background": true,
+          "focus_grabs": [],
+          "restore_failures": 418,
+          "pointer_jumps_seen": 0,
+          "pointer_clip_changes_seen": 0,
+          "refocus_cleared": 1,
+          "stalls": 0,
+          "awake_seconds": 0.0
+        }
+      }
+    }
+  ]
+}
